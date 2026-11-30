@@ -1583,27 +1583,27 @@ export class SessionManager {
   }
 
   // 要停录就开始停（只做一次），返回停的 promise；没在录、没离开默认模式返回 null。停下来之前先把原因和时间记进 record.stopped、写一条警告。
-  private haltRecordingIfLeft(s: Session, extra: string[]): Promise<void> | null {
+  private haltRecordingIfLeft(s: Session, extra: string[], attempted = false): Promise<void> | null {
     const rec = s.record;
     if (rec === null) return null;
     const host = this.leftDefault(s, extra);
     if (host === null) return null;
     if (s.recordStopping === null) {
       const shown = safely(() => redactText(host));
-      rec.stopped = { at: this.deps.now().toISOString(), reason: 'left-default-mode', host: shown };
-      rec.warnings.push(`页面导航到了非默认模式的主机 ${shown}，已停止录制，之前录到的保留`);
+      rec.stopped = { at: this.deps.now().toISOString(), reason: attempted ? 'denied-navigation' : 'left-default-mode', host: shown };
+      rec.warnings.push(attempted ? `页面尝试导航到不允许的主机 ${shown}（已被拦下），已停止录制，之前录到的保留` : `页面导航到了非默认模式的主机 ${shown}，已停止录制，之前录到的保留`);
     }
     return this.stopRecording(s, true);
   }
 
   // onRequest 里用：这个放行的请求属于哪个录制的会话。归得到会话的页就是那个会话；归不到的（弹窗的第一个导航之类）只有 trace 独占的实例上才确定是录制会话的页。
-  private haltOnLeaving(req: RequestInfo, inst: Instance): Promise<void> | null {
+  private haltOnLeaving(req: RequestInfo, inst: Instance, attempted: boolean): Promise<void> | null {
     const recording = [...this.sessions.values()].filter((x) => x.record !== null && x.instance === inst);
     if (recording.length === 0) return null;
     const owner = req.pageId === null ? undefined : this.sessionOfPage(req.pageId);
     const targets = owner === undefined ? recording.filter((x) => x.traceClaimed) : recording.filter((x) => x === owner);
     const extra = [httpHostOrNull(req.topUrl), req.isNavigation && req.topFrame ? httpHostOrNull(req.url) : null].filter((h): h is string => h !== null);
-    const holds = targets.map((x) => this.haltRecordingIfLeft(x, extra)).filter((p): p is Promise<void> => p !== null);
+    const holds = targets.map((x) => this.haltRecordingIfLeft(x, extra, attempted)).filter((p): p is Promise<void> => p !== null);
     return holds.length === 0 ? null : Promise.all(holds).then(() => undefined);
   }
 
@@ -1772,8 +1772,14 @@ export class SessionManager {
     try {
       const decision = this.decideRequest(req, inst);
       // 放行的请求会把页面带到非默认模式的主机上：先让录制停下（最多等 RECORD_HOLD_MS），那个主机的内容就不会进视频和 trace。
-      const hold = decision.action === 'continue' ? this.haltOnLeaving(req, inst) : null;
-      return hold === null ? decision : within(hold, RECORD_HOLD_MS).then(() => decision, () => decision);
+      if (decision.action === 'continue') {
+        const hold = this.haltOnLeaving(req, inst, false);
+        return hold === null ? decision : within(hold, RECORD_HOLD_MS).then(() => decision, () => decision);
+      }
+      // 被拦下的顶层导航里，去不允许的域名的也停录（页面没离开，但试图去了那里：这样的会话不再录；不用等，导航本来就被拦了）。
+      const target = req.isNavigation && req.topFrame ? httpHostOrNull(req.url) : null;
+      if (target !== null && this.deps.modes.resolve(target) === 'denied') void this.haltOnLeaving(req, inst, true);
+      return decision;
     } catch (e) {
       this.logFailure(null, '处理请求', e);
       return { action: 'abort' };

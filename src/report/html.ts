@@ -320,7 +320,7 @@ function recordSection(r: RunResult): string {
     : rec.level === 'trace' ? '<p>trace：没有录成</p>' : '';
   const warnings = Array.isArray(rec.warnings) ? rec.warnings.map((w) => own(w)) : [];
   const stopped = rec.stopped === undefined ? ''
-    : `<p id="record-stopped">录制在 ${own(rec.stopped.at)} 停止：页面导航到了非默认模式的主机 ${own(rec.stopped.host)}（${own(rec.stopped.reason)}）。这之前录到的保留在上面，之后的没有录。</p>`;
+    : `<p id="record-stopped">录制在 ${own(rec.stopped.at)} 停止：${rec.stopped.reason === 'denied-navigation' ? '页面尝试导航到不允许的主机（已被拦下）' : '页面导航到了非默认模式的主机'} ${own(rec.stopped.host)}（${own(rec.stopped.reason)}）。这之前录到的保留在上面，之后的没有录。</p>`;
   return '<section id="record"><h2>录制</h2>'
     + `<p>范围：${rec.level === 'trace' ? '视频加 trace' : '只录视频'}。这些文件录下了页面上的内容，trace 的请求头里有 cookie 和令牌：这个记录目录按机密保管，不要发出去。</p>`
     + `${stopped}${video}${trace}${warnings.length > 0 ? `<h3>录制警告</h3>${listOrNone(warnings)}` : ''}</section>`;

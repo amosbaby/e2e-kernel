@@ -296,15 +296,28 @@ test('a navigation to a read-only host stops the recording before it is let thro
   assert.match(html, /<video controls/);
 });
 
-test('a navigation to a "deny" host is aborted, nothing of it is recorded, so the recording goes on and stops only at close', async () => {
+test('a navigation to a "deny" host is aborted without waiting, and it stops the recording all the same: the page did not leave, but a session that tried to go there is no longer recorded', async () => {
   const { sm, fake, opened, pageId } = await openWithModes();
   const decision = await fake.emitRequest(nav(pageId, DENY_URL));
   assert.equal(decision.action, 'abort', 'the kernel blocks it');
-  assert.equal(callsOf(fake, 'stopVideo'), 0);
-  assert.deepEqual(instanceOf(fake).traceCalls, ['start']);
+  await sleep(30);   // 被拦的导航不等停录：停在后台做完
+  assert.equal(callsOf(fake, 'stopVideo'), 1);
+  assert.deepEqual(instanceOf(fake).traceCalls, ['start', 'stop']);
   const closed = await sm.close({ session: opened.session });
-  assert.equal(resultOf(closed.runDir).start.record?.stopped, undefined);
-  assert.deepEqual(closed.record, { level: 'trace', video: 'video.webm', trace: 'trace.zip', warnings: [] });
+  assert.equal(callsOf(fake, 'stopVideo'), 1, 'closing does not stop it again');
+  const rec = resultOf(closed.runDir).start.record!;
+  assert.deepEqual([rec.stopped?.reason, rec.stopped?.host], ['denied-navigation', 'deny.example.com']);
+  assert.match(rec.warnings.join('|'), /页面尝试导航到不允许的主机 deny\.example\.com（已被拦下），已停止录制/);
+  assert.deepEqual([rec.video, rec.trace], ['video.webm', 'trace.zip']);
+  assert.match(readFileSync(join(closed.runDir, 'report.html'), 'utf8'), /页面尝试导航到不允许的主机（已被拦下） deny\.example\.com/);
+});
+
+test('a popup whose first navigation to a "deny" host cannot be attributed (the kernel lets that read through) stops a trace recording as a plain departure', async () => {
+  const { fake, opened, sm } = await openWithModes();
+  await fake.emitRequest({ pageId: null, method: 'GET', url: DENY_URL, isNavigation: true, topFrame: true, topUrl: null });
+  await sleep(30);
+  assert.equal(callsOf(fake, 'stopVideo'), 1);
+  assert.equal((await sm.close({ session: opened.session })).record?.stopped?.reason, 'left-default-mode');
 });
 
 test('a request to a read-only host that is not a navigation (a script on the default page calling an API) does not stop the recording', async () => {
