@@ -1075,7 +1075,7 @@ test('the MCP shell over stdio: initialize, tools/list, open, step, close agains
     assert.equal(step.body.exit, 0, JSON.stringify(step.body));
     assert.equal(step.body.result.tallies.match, 1);
 
-    const bad = await callTool('step', { session, ops: [], extra: 1 });   // 多余的键：用法错误，工具结果里 isError，不是协议错误
+    const bad = await callTool('step', { session, ops: [{ op: 'snapshot' }], extra: 1 });   // 多余的键：用法错误，工具结果里 isError，不是协议错误
     assert.equal(bad.body.exit, 2);
     assert.equal(bad.isError, true);
 

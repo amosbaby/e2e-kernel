@@ -1457,7 +1457,7 @@ test('a session really opened and closed through the kernel can be exported by s
     assert.equal(c.name, 'e2e-export'); assert.equal(c.source.session, id);
     assert.equal(c.steps.length, 2);
     assert.equal(c.steps[0]?.op?.op ?? c.steps[0]?.skip?.op, 'click');   // 假驱动给不出稳定选择器：引用成了 skip
-    assert.equal(c.steps[1]?.op?.op, 'assert');
+    assert.deepEqual(c.steps[1]?.op, { op: 'assert', kind: 'text', target: '#status', cmp: 'eq', expected: 'Added' });   // 整个 op 都要带出来，不只是名字
   } finally {
     rmSync(dirname(out), { recursive: true, force: true });
   }

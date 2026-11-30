@@ -227,7 +227,7 @@ describe('bad tool calls', () => {
 
   test('extra argument keys are usage errors for every tool, and the key is not echoed', async () => {
     const good: Record<string, unknown> = {
-      open: { url: HOME }, step: { session: 's-aaaaaa', ops: [] }, close: { session: 's-aaaaaa' }, run: { file: '/none.json' },
+      open: { url: HOME }, step: { session: 's-aaaaaa', ops: [{ op: 'snapshot' }] }, close: { session: 's-aaaaaa' }, run: { file: '/none.json' },
       save_case: { session: 's-aaaaaa', out: '/x.json' }, status: {}, doctor: {}, rule_list: {},
     };
     for (const t of TOOLS) {
@@ -235,6 +235,9 @@ describe('bad tool calls', () => {
       assert.deepEqual([r.body.exit, r.isError, r.body.error?.code], [2, true, 'usage'], t.name);
       assert.ok(!r.text.includes(secret), t.name);
     }
+    // 对照：去掉多余的键，同一份参数不再是用法错误（否则上面的断言可能是别的参数错了在空转）。step 的 ops 以前是 []，本身就不合法。
+    const ok = await tool('step', good['step'], { ...deps(), send: async () => ({ ok: true, result: { results: [], tallies: {}, notices: [], exit: 0 } }) } as never);
+    assert.notEqual(ok.body.error?.code, 'usage', JSON.stringify(ok.body));
   });
 
   test('missing or wrongly typed arguments are usage errors that never reach the kernel', async () => {

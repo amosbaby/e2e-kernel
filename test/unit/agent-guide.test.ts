@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { validateOps } from '../../src/shared/ops.ts';
 
 // docs/agent-guide.md 是 agent 第一次读的短说明：要够短，里面的 JSON 示例要能解析。
 const GUIDE = new URL('../../docs/agent-guide.md', import.meta.url);
@@ -18,6 +19,19 @@ test('every json block in the agent guide parses', () => {
   for (const [i, m] of blocks.entries()) {
     assert.doesNotThrow(() => { JSON.parse(m[1] ?? ''); }, `第 ${i + 1} 个 json 块不是合法 JSON`);
   }
+});
+
+// 示例要能真的用：形如 ops 的数组（每项都有 op 字段）必须过内核自己的 validateOps，字段名、枚举值写错就红。
+test('every ops example in the agent guide passes validateOps', () => {
+  const text = readFileSync(GUIDE, 'utf8');
+  let checked = 0;
+  for (const [i, m] of [...text.matchAll(/```json\r?\n([\s\S]*?)```/g)].entries()) {
+    const v: unknown = JSON.parse(m[1] ?? '');
+    if (!Array.isArray(v) || !v.every((x) => typeof x === 'object' && x !== null && 'op' in x)) continue;
+    assert.doesNotThrow(() => { validateOps(v); }, `第 ${i + 1} 个 json 块不是合法的 ops`);
+    checked += 1;
+  }
+  assert.ok(checked > 0, '至少要有一个 ops 示例');
 });
 
 // 终审 I-4：待批期间只有新增或改严（只读、不允许）的 rules 条目立即生效；登出、登录主机、白名单、身份、组的改动都要等批准。文字不能说多。
