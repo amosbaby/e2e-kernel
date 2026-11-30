@@ -3548,6 +3548,14 @@ test('login on a host the approved rules list (rule, loginHosts, group host, gro
   assert.equal(loginBoxes(dialog).length, 0);
 });
 
+test('a headless kernel refuses login with needs-human (22): no window is opened', async () => {
+  const { sm, fake } = setup({ headless: true });
+  await assert.rejects(sm.loginBegin({ url: 'http://localhost:5173/' }), (e: E2kError) => e.code === 'needs-human' && /无头内核不能 login/.test(e.message) && /不带 --headless/.test(e.next ?? ''));
+  assert.equal(openedPages(fake), 0);
+  const normal = setup();
+  await normal.sm.loginEnd(await normal.sm.loginBegin({ url: 'http://localhost:5173/' }));   // 不是无头：照常
+});
+
 test('a login on an unlisted host with no dialog available is needs-human (22): the window is never opened and nothing is stored', async () => {
   const { sm, fake, store } = setupGate(noDialog, null, undefined, true);
   await assert.rejects(sm.loginBegin({ url: NEW_URL }), isCode('wait-approval'));

@@ -111,6 +111,10 @@ export function osascriptDialog(o: { exec?: ExecFn; managerName?: () => Promise<
 export const noDialog: Dialog = {
   show: async () => ({ kind: 'unavailable', why: '内核以 --no-dialogs 启动' }),
 };
+// 无头内核（e2k start --headless）：没有人在桌面前，批准一律弹不出，和 --no-dialogs 同一个失败关闭的方向，只是原因写对。
+export const headlessDialog: Dialog = {
+  show: async () => ({ kind: 'unavailable', why: '内核以 --headless 启动，没有人在桌面前' }),
+};
 
 export type ApprovalKind = 'rules' | 'writes' | 'login' | 'deny' | 'borrow' | 'record';
 export type ApprovalState =

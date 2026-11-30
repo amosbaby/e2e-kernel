@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Approvals, checkDialogText, defaultExec, noDialog, osascriptDialog, pendingError } from '../../src/kernel/approval.ts';
+import { Approvals, checkDialogText, defaultExec, noDialog, headlessDialog, osascriptDialog, pendingError } from '../../src/kernel/approval.ts';
 import type { DialogRequest, DialogResult, ExecFn } from '../../src/kernel/approval.ts';
 import type { E2kError } from '../../src/shared/errors.ts';
 import { METHODS, exitCodeFor, parseRequest } from '../../src/shared/protocol.ts';
@@ -181,6 +181,10 @@ test('osascriptDialog: a malformed request is unavailable and runs nothing', asy
 
 test('noDialog is always unavailable', async () => {
   assert.deepEqual(await noDialog.show(req()), { kind: 'unavailable', why: '内核以 --no-dialogs 启动' });
+});
+
+test('headlessDialog is always unavailable and says why', async () => {
+  assert.deepEqual(await headlessDialog.show(req()), { kind: 'unavailable', why: '内核以 --headless 启动，没有人在桌面前' });
 });
 
 // ---- checkDialogText ----

@@ -9,7 +9,7 @@ import { main } from '../../src/cli/main.ts';
 import { saveCase } from '../../src/cli/commands.ts';
 import { formatClose, formatOpen, formatStatus, formatStep } from '../../src/cli/format.ts';
 import type { Io } from '../../src/cli/main.ts';
-import { noDialog } from '../../src/kernel/approval.ts';
+import { headlessDialog, noDialog } from '../../src/kernel/approval.ts';
 import { startKernel } from '../../src/kernel/server.ts';
 import type { KernelHandle, StatusResult } from '../../src/kernel/server.ts';
 import type { Driver } from '../../src/driver/types.ts';
@@ -82,6 +82,27 @@ after(async () => {
 interface TestIo extends Io { outText(): string; errText(): string; fireStopSignal(): void; exits: number[]; clockLog: { slept: number[]; elapsed(): number } }
 
 // 收集输出的测试替身。stdinText 不给时，读标准输入得到空串。
+test('start --headless: headless browser, headlessDialog, noFocus, and the kernel reports it; plain start asks for none of it', async () => {
+  for (const flag of [true, false]) {
+    const seen: Parameters<NonNullable<Io['startKernel']>>[0][] = [];
+    const drivers: (boolean | undefined)[] = [];
+    const t = io({ env: freshEnv, makeDriver: async (_b, o) => { drivers.push(o?.headless); return new FakeDriver({ pages: {} }); },
+      startKernel: async (ko) => { seen.push(ko); return startKernel({ ...ko, focus: noFocus, dialog: ko.dialog ?? fakeDialog() }); } });
+    const done = main(flag ? ['start', '--headless'] : ['start'], t);
+    await until(() => existsSync(fresh.socket));
+    if (flag) {
+      const st = await call(fresh, 'status', {});
+      assert.ok(st.ok && (st.result as { headless?: boolean }).headless === true);
+    }
+    t.fireStopSignal();
+    assert.equal(await done, 0);
+    assert.deepEqual(drivers, flag ? [true] : [undefined]);
+    assert.equal(seen[0]!.headless, flag ? true : undefined);
+    assert.equal(seen[0]!.dialog, flag ? headlessDialog : undefined);
+    assert.equal(/--headless/.test(t.outText()), flag);
+  }
+});
+
 function io(o: { env?: NodeJS.ProcessEnv; isTTY?: boolean; stdinText?: string; makeDriver?: Io['makeDriver']; startKernel?: Io['startKernel'];
   readAll?: (maxBytes: number) => Promise<string>; onSleep?: (n: number) => void; managerName?: () => Promise<string | null> } = {}): TestIo {
   const out: string[] = [];
@@ -470,7 +491,7 @@ test('start and doctor hand makeDriver the browser the person chose: flags first
 test('no protocol method, MCP tool or open/step option can pick the browser', async () => {
   for (const opt of ['--browser', '--browser-path']) assert.equal(await main(['open', 'http://localhost:5173/', opt, 'x'], io()), 2, opt);
   const help = io(); await main(['help'], help);
-  assert.match(help.outText(), /start \[--no-dialogs\] \[--browser <预置>\] \[--browser-path <路径>\]/);
+  assert.match(help.outText(), /start \[--no-dialogs\] \[--headless\] \[--browser <预置>\] \[--browser-path <路径>\]/);
   assert.match(help.outText(), /会话里不能换/);
 });
 

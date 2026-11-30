@@ -37,6 +37,7 @@ export interface SessionDeps {
   store: ApprovalStore;   // 批准记录：放行声明、主机模式的批准存在这里（调用方在后面的任务里接上）
   idleMs: number; keepRuns: number; now(): Date; kernelVersion: string; log(line: string): void;
   approvals: Approvals;   // 待批表：弹框和结果都在这里（调用方在后面的任务里接上）
+  headless?: boolean;   // 无头内核：没有人在桌面前，login 一律拒绝（登录要人在窗口里做）
   focus: FocusKeeper;   // 开会话、step 里新开页之后把前台还给用户的应用；测试传 noFocus 或假的，绝不真的切换前台
   focusTiming?: Partial<FocusTiming>;   // step 之后后台还前台的时间参数；缺省见 DEFAULT_FOCUS_TIMING。测试注入手动时钟，不靠真的等
   identityProbeMs?: number;   // 身份探针整体的时限（毫秒），缺省 IDENTITY_PROBE_MS；超时按不符处理。测试用来把「永远不落定」缩短
@@ -1149,6 +1150,7 @@ export class SessionManager {
   }
 
   private async beginLogin(p: LoginBeginParams): Promise<{ loginId: string; note?: string }> {
+    if (this.deps.headless === true) throw new E2kError('needs-human', '无头内核不能 login：登录要人在浏览器窗口里做', '先用不带 --headless 的内核 login，登录态留在 profile 里，再用无头内核重放');
     // profile 参数的写法先查：要在 gateRules 之前。
     const arg = p.profile === undefined ? null : parseProfileArg(p.profile);
     // 取不到主机不挡登录（后面也一样）：按没编组的 default 组算。

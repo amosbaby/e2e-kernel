@@ -31,11 +31,12 @@ export interface KernelOptions {
   stopDeadlineMs?: number;   // stop() 等会话收尾的期限，过了就直接停浏览器实例并退出
   dialog?: Dialog;           // 向人弹确认框的实现，缺省是 macOS 原生对话框；测试和 --no-dialogs 传别的
   focus?: FocusKeeper;       // 把前台还给用户应用的实现，缺省 macFocus()（非 macOS 上什么也不做）；测试一律传 noFocus 或假的
+  headless?: boolean;        // 无头内核（e2k start --headless）：浏览器无头、不弹框、不能 login；浏览器本身无不无头由 driver 决定，这里只管内核的行为
 }
 // abort()：关停进行中时再来一次停止信号用——不再等任何期限，直接停浏览器实例、断开连接、清理文件。
 export interface KernelHandle { stop(): Promise<void>; abort(): Promise<void> }
 export interface StatusResult { version: string; pid: number; home: string;
-  driver: { name: string; capabilities: Capabilities; browser?: BrowserInfo }; instance: 'stopped' | 'running'; sessions: SessionInfo[]; profiles: ProfileInfo[]; rules: RulesState }
+  driver: { name: string; capabilities: Capabilities; browser?: BrowserInfo }; instance: 'stopped' | 'running'; sessions: SessionInfo[]; profiles: ProfileInfo[]; rules: RulesState; headless?: true }
 
 const DEFAULT_IDLE_MS = 15 * 60_000;
 const DEFAULT_KEEP_RUNS = 20;
@@ -271,6 +272,7 @@ function serve(o: KernelOptions, server: Server, log: KernelLog, pidFile: string
     idleMs: o.idleMs ?? DEFAULT_IDLE_MS, keepRuns: o.keepRuns ?? DEFAULT_KEEP_RUNS, now: () => new Date(),
     kernelVersion: version, log: (line) => { log.write(line); },
     approvals: new Approvals(o.dialog ?? osascriptDialog(), (line) => { log.write(line); }),
+    ...(o.headless === true ? { headless: true } : {}),
     focus: o.focus ?? macFocus({ log: (line) => { log.write(line); }, isOurBrowser: (id) => id === driver.browser?.bundleId }),
   });
   const connections = new Set<Socket>();
@@ -283,6 +285,7 @@ function serve(o: KernelOptions, server: Server, log: KernelLog, pidFile: string
       version, pid: process.pid, home: home.root, driver: { name: driver.name, capabilities: { ...driver.capabilities }, ...(driver.browser === undefined ? {} : { browser: { ...driver.browser } }) },
       instance: sessions.instanceState(), sessions: sessions.list(),
       profiles: listProfiles(home), rules: modes.state(),
+      ...(o.headless === true ? { headless: true as const } : {}),
     };
   };
 
