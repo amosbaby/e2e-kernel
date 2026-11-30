@@ -250,6 +250,13 @@ describe('bad tool calls', () => {
     assert.notEqual(ok.body.error?.code, 'usage', JSON.stringify(ok.body));
   });
 
+  test('open has no record argument: a recording is a person\'s decision at the CLI, so the tool refuses it before anything reaches the kernel', async () => {
+    let sent = 0;
+    const r = await tool('open', { url: HOME, record: true }, deps({ send: async () => { sent++; throw new Error('should not be called'); } }));
+    assert.deepEqual([r.body.exit, r.isError, r.body.error?.code, sent], [2, true, 'usage', 0]);
+    assert.ok(!JSON.stringify(TOOLS.find((t) => t.name === 'open')).includes('record'));
+  });
+
   test('missing or wrongly typed arguments are usage errors that never reach the kernel', async () => {
     let sent = 0;
     const send = async (): Promise<never> => { sent++; throw new Error('should not be called'); };

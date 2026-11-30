@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { lstatSync, rmdirSync } from 'node:fs';
+import { chmodSync, lstatSync, rmSync, rmdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DriverError } from '../driver/types.ts';
 import type { Decision, Driver, Instance, LaunchOptions, Page, RequestInfo } from '../driver/types.ts';
@@ -10,8 +10,8 @@ import { E2kError } from '../shared/errors.ts';
 import type { Viewport } from '../shared/ops.ts';
 import { ensurePrivateDir, resolveInside } from '../shared/paths.ts';
 import type { Home } from '../shared/paths.ts';
-import { tally } from '../shared/protocol.ts';
-import type { CloseParams, CloseResult, LoginBeginParams, Mode, OpenParams, OpenResult, SessionInfo, StepParams, StepResult }
+import { RECORD_TRACE_FILE, RECORD_VIDEO_FILE, tally } from '../shared/protocol.ts';
+import type { CloseParams, CloseResult, LoginBeginParams, Mode, OpenParams, OpenResult, RecordLevel, RecordRecord, SessionInfo, StepParams, StepResult }
   from '../shared/protocol.ts';
 import { redactText, redactUrl, safely } from '../shared/redact.ts';
 import { MAX_SNAPSHOT, exitFor, redactCap, runOps } from './executor.ts';
@@ -116,6 +116,9 @@ interface Session {
   readonly pages: Map<string, Page | null>;  // 本会话的所有页（含弹窗）；只知道 id、还没拿到对象的记 null
   pagesOpened: number;                       // 会话建成后新开了多少页（弹窗、新标签页）：step 前后相减，判断这次 step 开没开新页
   readonly recorder: Recorder;
+  // open --record：人批准的范围和实际录到的（开始时文件名、收尾时按文件在不在改写）；没录是 null。traceClaimed：本会话独占着实例（trace 是 context 级的），收尾时放掉。
+  readonly record: RecordRecord | null;
+  traceClaimed: boolean;
   readonly forced: boolean;                  // open --readonly：不管规则，整场会话只读
   topHost: string;                           // 主页面已确认的顶层主机（URL.hostname）：模式跟着页面走，只在有「已提交」的证据时更新
   // 已放行、但还没有证据说明提交了的顶层导航目标（下载、204、没人看见的重定向都可能让导航根本没提交）：
@@ -186,10 +189,43 @@ interface InstanceSlot {
   pins: number; lastUsed: number;
 }
 
+// 录制的两个时限：开始时（ego lite 上 screencast 要 2 到 8 秒）和收尾时（停 trace 要打 zip）。超时只记警告，会话照常继续或收尾。
+const RECORD_START_MS = 30_000;
+const RECORD_STOP_MS = 30_000;
+const RECORD_DEFAULT_SIZE: Viewport = { width: 1280, height: 720 };   // 同驱动的默认视口：open 没给 --viewport 时视频画面的大小
+
 const KNOWN_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
+
+// 录制产物：文件在、不是空的才算留下，并改成只有本人能读（它们含页面内容，trace 里还有 cookie 和令牌）。
+function keepFile(path: string): boolean {
+  try {
+    if (statSync(path).size === 0) return false;
+    chmodSync(path, 0o600);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function copyRecord(r: RecordRecord): RecordRecord {
+  return { level: r.level, video: r.video, trace: r.trace, warnings: [...r.warnings] };
+}
+
+function tracingBusy(): E2kError {
+  return new E2kError('busy', '这个 profile 的浏览器正在录 trace，被那个会话独占', '等它 close，或用 --profile <组>/<槽> 换一个槽');
+}
 
 function busy(): E2kError {
   return new E2kError('busy', '会话正忙', '稍后重试');
+}
+
+// 让一个 promise 最多等 ms：超时抛 DriverError('timeout')，原来的 promise 照常跑完（它的拒绝被接住，不留未处理的拒绝）。
+function within<T>(pr: Promise<T>, ms: number): Promise<T> {
+  pr.catch(() => {});
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => { reject(new DriverError('timeout', 'timed out')); }, ms);
+    pr.then((v) => { clearTimeout(timer); resolve(v); }, (e: unknown) => { clearTimeout(timer); reject(e instanceof Error ? e : new Error(String(e))); });
+  });
 }
 
 // 消息里只有组名和规则里写的期望文字，不含页面上读到的任何内容。
@@ -308,6 +344,8 @@ export class SessionManager {
   private readonly inflight = new Set<Promise<unknown>>();
   // 还在睡的后台还前台的定时器（的唤醒函数）：关停时一起叫醒，让它们看到 stopping 后结束，不留悬挂的定时器。
   private readonly focusSleepers = new Set<() => void>();
+  // 正在录 trace 的实例：trace 是 context 级的，会录进这个实例上所有的页，所以录的那个会话独占它（别的会话、登录页都进不来）。
+  private readonly tracing = new Set<Instance>();
 
   constructor(deps: SessionDeps) {
     this.deps = deps;
@@ -337,11 +375,17 @@ export class SessionManager {
       throw new E2kError('internal', hostMode === 'denied' ? '这个驱动不能拦网络请求，不能打开不允许的域名'
         : borrowsDeny ? '这个驱动不能拦网络请求，不能借用含不允许的域名的组' : '这个驱动不能拦网络请求，不能以只读方式打开');
     }
+    if (p.record === true) {
+      // 录像会录下页面上的一切：只用在默认模式的域名上（只读、不允许的域名往往是要紧的环境），不借用含不允许的域名的组。
+      if (hostMode !== 'default') throw new E2kError('usage', '--record 只用在默认模式的域名上', '只读或不允许的域名不能录像；去掉 --record');
+      if (borrowsDeny) throw new E2kError('usage', '--record 不能和借用含不允许的域名的组一起用', '去掉 --record，或不借用这个组');
+    }
     // 闸门的固定次序（设计 5.4、R7）：规则待批 → deny 主机 → 借用含 deny 的组。全部同步，在第一个 await（safeCapture）之前：
     // 两个并发的重试不能同时看到同一个 approved。全过了才一起 forget，免得后面的闸被拒时前面已批准的答复在重试时又被问一次
     // （没用掉的答复 5 分钟后作废，R20）。每道闸各弹一次框，人点完原样重试，一次走通。
     const deny = this.gateDeny(p, host, profile);
     const borrow = borrowsDeny ? this.gateBorrow(p, host, profile, ref.group) : null;
+    const record = p.record === true ? this.gateRecord(p, host, profile) : null;
     if (deny !== null) this.deps.approvals.forget(deny.key);
     if (borrow !== null) this.deps.approvals.forget(borrow);
     const grant: DenyGrant = { ...(deny === null ? noGrant() : deny.grant), borrowGroup: borrow === null ? null : ref.group };
@@ -352,8 +396,22 @@ export class SessionManager {
     const loginOpenAtStart = this.loginActive();
     const token = await this.safeCapture();
     const slot = this.pin(profile);
+    let claimed: Instance | null = null;
     try {
-      return await this.openOn(await this.acquireInstance(profile, slot), p, { host, mode, forced, profile, group: ref.group, borrowed, grant });
+      const instance = await this.acquireInstance(profile, slot);
+      if (record !== null && record.level === 'trace') {
+        this.claimTrace(instance, slot);   // 占不到就 busy，批准的答复留着（5 分钟内），人腾出实例后原样重试不用再点
+        claimed = instance;
+      } else if (this.tracing.has(instance)) {
+        throw tracingBusy();
+      }
+      if (record !== null) this.deps.approvals.forget(record.key);
+      try {
+        return await this.openOn(instance, p, { host, mode, forced, profile, group: ref.group, borrowed, grant, record: record === null ? null : record.level });
+      } catch (e) {
+        if (claimed !== null) this.tracing.delete(claimed);   // 会话没建成：放掉独占（建成了由收尾放）
+        throw e;
+      }
     } finally {
       this.unpin(slot);
       if (!loginOpenAtStart && !this.loginActive()) await this.safeRestore(token);
@@ -433,6 +491,47 @@ export class SessionManager {
     }
   }
 
+  // open --record 的闸门：每次都要人点，并由人选范围（只录视频 / 视频加 trace）；agent 批准不了。答复的键绑定会话名、profile、主机、是否 --readonly，批准后 5 分钟没用掉就作废。
+  // 这里不 forget：调用方等占实例成功后再 forget（占不到时人不用再点一次）。
+  private gateRecord(p: OpenParams, host: string, profile: string): { key: string; level: RecordLevel } {
+    const { approvals } = this.deps;
+    const name = p.name ?? DEFAULT_NAME;
+    const normalized = normalizeHost(host);
+    const key = `record:${sha256(JSON.stringify([name, profile, normalized, p.readonly === true]))}`;
+    const request: DialogRequest = {
+      title: 'e2k：录制会话',
+      lines: [`会话：${name}（profile ${profile}）`, `页面所在主机：${normalized}`, '要把这个会话录下来，放进记录目录（只有你能读）：',
+        '视频：只录主页面，会录下页面上的所有内容；弹窗和新标签页不录。',
+        'trace：录这个浏览器里所有页的截图和网络请求，请求头含 cookie 和令牌，按机密保管。',
+        'trace 要独占这个 profile 的浏览器：它上面没有别的会话时才行。', '',
+        '拒绝：不录（默认）', '只录视频', '视频和 trace'],
+      buttons: ['拒绝', '只录视频', '视频和 trace'], defaultButton: '拒绝', timeoutSec: APPROVAL_TIMEOUT_SEC,
+    };
+    const asked = approvals.ask(key, 'record', request, ['只录视频', '视频和 trace'], { ttlMs: DENY_TTL_MS });
+    switch (asked.status) {
+      case 'pending':
+        throw pendingError(asked.id, '录制会话');
+      case 'denied':
+        if (asked.cooling) throw new E2kError('usage', '刚被人拒过，过一会儿再试', '等一分钟再试');
+        throw new E2kError('usage', '人拒绝了录制', '内核重启前同一个请求不会再问；不加 --record 就不录');
+      case 'unavailable':
+        throw new E2kError('needs-human', `要录制但弹不出批准框：${asked.why}`, '在有桌面的终端里起内核');
+      case 'approved':
+        if (asked.button === '只录视频') return { key, level: 'video' };
+        if (asked.button === '视频和 trace') return { key, level: 'trace' };
+        throw new E2kError('internal', '录制的答复对不上');   // 不录
+    }
+  }
+
+  // trace 独占实例：这个实例上没有别的会话（含正在开的）、没有登录页，也没有别的调用在用它（pins 只剩调用方自己）。同步判断、同步占。
+  private claimTrace(instance: Instance, slot: InstanceSlot): void {
+    const shared = slot.pins > 1 || [...this.sessions.values()].some((s) => s.instance === instance) || [...this.logins.values()].some((l) => l.instance === instance);
+    if (this.tracing.has(instance) || shared) {
+      throw new E2kError('busy', 'trace 要独占这个 profile 的浏览器，它上面还有别的会话或登录页', '先 close 它们，或用 --profile <组>/<槽> 换一个槽；批准的答复 5 分钟内有效，腾出来后原样重试');
+    }
+    this.tracing.add(instance);
+  }
+
   // 有登录窗口开着，或正在开：这时不还前台（那是人要操作的窗口）。
   private loginActive(): boolean {
     return this.logins.size > 0 || this.loginsOpening > 0;
@@ -497,8 +596,8 @@ export class SessionManager {
     });
   }
 
-  private async openOn(instance: Instance, p: OpenParams, o: { host: string; mode: Mode; forced: boolean; profile: string; group: string; borrowed: boolean; grant: DenyGrant }): Promise<OpenResult> {
-    const { host, mode, forced, profile, group, borrowed, grant } = o;
+  private async openOn(instance: Instance, p: OpenParams, o: { host: string; mode: Mode; forced: boolean; profile: string; group: string; borrowed: boolean; grant: DenyGrant; record: RecordLevel | null }): Promise<OpenResult> {
+    const { host, mode, forced, profile, group, borrowed, grant, record } = o;
     if (this.stopping) throw stopping();
 
     const name = p.name ?? DEFAULT_NAME;
@@ -512,7 +611,7 @@ export class SessionManager {
       ensurePrivateDir(nameDir);
       const runDir = resolveInside(nameDir, dirName);
       ensurePrivateDir(runDir);
-      return await this.openPage(instance, p, { id, name, nameDir, dirName, runDir, startedAt, host, mode, forced, profile, group, borrowed, grant });
+      return await this.openPage(instance, p, { id, name, nameDir, dirName, runDir, startedAt, host, mode, forced, profile, group, borrowed, grant, record });
     } finally {
       this.reserved.delete(id);
     }
@@ -1063,7 +1162,9 @@ export class SessionManager {
       try {
         // 浏览器已经在跑（早先的 open 拉起的）：它启动时的首次引导页已被自动关掉，这次 login 没法让人走完它，告诉人。
         const alreadyRunning = slot.instance !== undefined || slot.acquiring !== undefined;
-        const begun = await this.loginOn(await this.acquireInstance(profile, slot, { keepOnboarding: true }), p, { profile, group: ref.group });
+        const instance = await this.acquireInstance(profile, slot, { keepOnboarding: true });
+        if (this.tracing.has(instance)) throw tracingBusy();   // 正在录 trace 的会话独占这个浏览器
+        const begun = await this.loginOn(instance, p, { profile, group: ref.group });
         return alreadyRunning && this.deps.driver.browser?.honorsNoStartupWindow === false
           ? { ...begun, note: '这个 profile 的浏览器早已在运行，它的首次引导页启动时已被自动关掉，这次没法在里面走完；要走完引导页，重启内核后先对这个 profile 运行 login' }
           : begun;
@@ -1320,7 +1421,7 @@ export class SessionManager {
   }
 
   private async openPage(instance: Instance, p: OpenParams, o: { id: string; name: string; nameDir: string; dirName: string;
-    runDir: string; startedAt: Date; host: string; mode: Mode; forced: boolean; profile: string; group: string; borrowed: boolean; grant: DenyGrant }): Promise<OpenResult> {
+    runDir: string; startedAt: Date; host: string; mode: Mode; forced: boolean; profile: string; group: string; borrowed: boolean; grant: DenyGrant; record: RecordLevel | null }): Promise<OpenResult> {
     let page: Page | undefined;
     let registered = false;
     let session: Session | undefined;
@@ -1331,7 +1432,9 @@ export class SessionManager {
         id: o.id, name: o.name, nameDir: o.nameDir, dirName: o.dirName, runDir: o.runDir, startedAt: o.startedAt, instance,
         start: { url: p.url, viewport: p.viewport ?? null, touch: p.touch === true, profile: o.profile, borrowed: o.borrowed },
         group: o.group, crossCount: 0, deniedCount: 0, crossNotices: new Set(), refused: new Map(), frozen: null, declared: [], grant: o.grant, denyAllow: [], denyWriteKeys: new Set(),
-        page, pages: new Map([[page.id, page]]), recorder: new Recorder(), forced: o.forced, topHost: o.host, pendingHosts: new Set(), lastWall: null,
+        page, pages: new Map([[page.id, page]]), recorder: new Recorder(),
+        record: o.record === null ? null : { level: o.record, video: null, trace: null, warnings: [] }, traceClaimed: o.record === 'trace',
+        forced: o.forced, topHost: o.host, pendingHosts: new Set(), lastWall: null,
         pagesOpened: 0, identityConfigured: false, identityChecks: 0, identitySkipped: 0, identityMismatch: null,
         url: '', state: 'opening', gone: false, lastActive: 0, timer: undefined, finished: undefined,
       };
@@ -1342,6 +1445,7 @@ export class SessionManager {
       page.onClosed(() => { s.gone = true; void this.mainPageClosed(s); });
       s.recorder.addHost(o.host, o.mode);
       this.recordMode(s);
+      await this.startRecording(s);   // 首屏之前开始录；出错只记警告
       await page.goto(p.url);
       if (this.stopping) throw stopping();
       const snapshot = await page.snapshot({});
@@ -1370,12 +1474,16 @@ export class SessionManager {
         session: s.id, name: s.name, url: s.url, title: safely(() => redactText(loc.title)), mode: this.sessionMode(s, []), runDir: s.runDir,
         snapshot: cappedSnapshot(snapshot), ...wall, next, profile: o.profile, borrowed: o.borrowed, identity,
         grant: o.grant.host === null || o.grant.mode === null ? null : { mode: o.grant.mode, allow: o.grant.allow.length },
+        ...(s.record === null ? {} : { record: copyRecord(s.record) }),
       };
     } catch (e) {
       // 先清理（关页、删空的报告目录、撤销登记），会话不建立；再把驱动的错误换成 action-failed，别的原样抛。
+      if (session !== undefined) await this.stopRecording(session, false);   // 页关之前停录；开会话失败的录制不留（下面删空目录前清掉文件）
       if (page !== undefined) await this.closePageQuietly(o.id, page);
       if (session !== undefined) await this.clearFrozenCookies(session);   // 页关了再清一遍（冻结了才有事做）
       try {
+        rmSync(join(o.runDir, RECORD_VIDEO_FILE), { force: true });
+        rmSync(join(o.runDir, RECORD_TRACE_FILE), { force: true });
         rmdirSync(o.runDir);
       } catch (err) {
         this.logFailure(o.id, '删空的报告目录', err);
@@ -1413,6 +1521,7 @@ export class SessionManager {
     } catch (e) {
       this.logFailure(s.id, '读 WebSocket 数', e);
     }
+    await this.stopRecording(s, true);   // 关页之前停：视频要在页还在时停才完整，trace 停的是 context
     for (const page of s.pages.values()) {
       if (page !== null) await this.closePageQuietly(s.id, page);
     }
@@ -1426,7 +1535,7 @@ export class SessionManager {
     try {
       result = buildResult({
         kernelVersion: this.deps.kernelVersion, session: s.id, name: s.name, startedAt: s.startedAt, endedAt, closedBy,
-        start: { ...s.start, deny: this.denyRecord(s), borrowDeny: s.grant.borrowGroup },
+        start: { ...s.start, deny: this.denyRecord(s), borrowDeny: s.grant.borrowGroup, record: s.record === null ? null : copyRecord(s.record) },
         deniedNavigations: s.deniedCount, driver: { name: this.deps.driver.name, capabilities: this.deps.driver.capabilities, ...(this.deps.driver.browser === undefined ? {} : { browser: this.deps.driver.browser }) },
         actions: s.recorder.actions, writes: s.recorder.writes, unattributedWrites: this.unattributedDuring(s.startedAt, endedAt), hosts: s.recorder.hosts, webSockets,
         verdict: p?.verdict ?? null, findings: p?.findings ?? [], notDone: p?.notDone ?? [], superseded: p?.superseded ?? [], declarations: this.declarationRecords(s),
@@ -1446,8 +1555,66 @@ export class SessionManager {
     if (result === undefined || paths === undefined) throw new E2kError('internal', '报告没有写成，详见内核日志');
     return {
       session: s.id, runDir: s.runDir, ...paths, tallies: result.tallies, consistency: result.consistency, conflicts: result.conflicts,
+      ...(s.record === null ? {} : { record: copyRecord(s.record) }),
       exit: result.tallies.mismatch > 0 ? 10 : 0,
     };
+  }
+
+  // 录制（open --record）。开始：视频（只主页面）和 trace（level 为 trace 时）；任何一步出错只记警告，会话照常。
+  private async startRecording(s: Session): Promise<void> {
+    const rec = s.record;
+    if (rec === null) return;
+    try {
+      await within(s.page.startVideo(join(s.runDir, RECORD_VIDEO_FILE), s.start.viewport ?? RECORD_DEFAULT_SIZE), RECORD_START_MS);
+      rec.video = RECORD_VIDEO_FILE;
+    } catch (e) {
+      rec.warnings.push(`视频没有开始录：${firstLine(e)}`);
+    }
+    if (rec.level !== 'trace') return;
+    try {
+      await within(s.instance.startTrace(), RECORD_START_MS);
+      rec.trace = RECORD_TRACE_FILE;
+    } catch (e) {
+      rec.warnings.push(`trace 没有开始录：${firstLine(e)}`);
+    }
+  }
+
+  // 停止：视频先停（页还在时才完整），再停 trace；然后按文件在不在改写记录（空文件、没有文件都当没录成），文件改成只有本人能读。
+  // 任何一步出错只记警告；异常收尾（浏览器没了、页被关）时停不了就留下磁盘上已有的部分。最后放掉 trace 的独占。keep 为 false（开会话失败）时只停、不留记录。
+  private async stopRecording(s: Session, keep: boolean): Promise<void> {
+    const rec = s.record;
+    if (rec === null) return;
+    try {
+      if (rec.video !== null) {
+        const path = join(s.runDir, rec.video);
+        try {
+          await within(s.page.stopVideo(), RECORD_STOP_MS);
+        } catch (e) {
+          if (keep) rec.warnings.push(`视频没有正常停下，文件可能不完整：${firstLine(e)}`);
+        }
+        if (!keepFile(path)) {
+          rec.video = null;
+          if (keep) rec.warnings.push('视频文件没有留下');
+        }
+      }
+      if (rec.trace !== null) {
+        const path = join(s.runDir, rec.trace);
+        try {
+          await within(s.instance.stopTrace(path), RECORD_STOP_MS);
+        } catch (e) {
+          if (keep) rec.warnings.push(`trace 没有正常停下：${firstLine(e)}`);
+        }
+        if (!keepFile(path)) {
+          rec.trace = null;
+          if (keep) rec.warnings.push('trace 文件没有留下');
+        }
+      }
+    } finally {
+      if (s.traceClaimed) {
+        s.traceClaimed = false;
+        this.tracing.delete(s.instance);
+      }
+    }
   }
 
   // 收尾时生效的规则：hash、count 是已批准的快照（规则文件有错时也不变）；pendingHash 是同时按「更严合并」生效的待批文件。

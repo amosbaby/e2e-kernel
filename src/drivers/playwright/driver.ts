@@ -709,6 +709,24 @@ class PlaywrightPage implements Page {
     }
   }
 
+  // 录像（Playwright 的 page.screencast，webm）：只录这一页。
+  async startVideo(path: string, size: Viewport): Promise<void> {
+    if (this.closed) throw new DriverError('other', 'page is already closed');
+    try {
+      await this.page.screencast.start({ path, size: { width: size.width, height: size.height } });
+    } catch (e) {
+      throw mapError(e);
+    }
+  }
+
+  async stopVideo(): Promise<void> {
+    try {
+      await this.page.screencast.stop();
+    } catch (e) {
+      throw mapError(e);
+    }
+  }
+
   async close(): Promise<void> {
     if (this.closed) throw new DriverError('other', 'page is already closed');
     try {
@@ -934,6 +952,24 @@ class PlaywrightInstance implements Instance, Host {
 
   onPageOpened(listener: (page: Page, openerId: string | null) => void): void {
     this.pageOpenedListeners.push(listener);
+  }
+
+  // trace 是 context 级的：只要截图和网络，不带 DOM 快照和源码（快照里有输入框里的值）。trace.network 的请求头仍含 cookie、令牌。
+  async startTrace(): Promise<void> {
+    if (this.closed) throw new DriverError('other', 'browser is closed');
+    try {
+      await this.context.tracing.start({ screenshots: true, snapshots: false, sources: false });
+    } catch (e) {
+      throw mapError(e);
+    }
+  }
+
+  async stopTrace(path: string): Promise<void> {
+    try {
+      await this.context.tracing.stop({ path });
+    } catch (e) {
+      throw mapError(e);
+    }
   }
 
   // 开页：browser 级 Target.createTarget（会话页 background: true，登录窗口 foreground: true 即 background: false），不调 context.newPage()（它会让浏览器抢前台，docs/m0-findings.md §7.3）。

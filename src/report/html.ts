@@ -10,8 +10,10 @@ import type { ModeChange } from '../kernel/recorder.ts';
 // 页面内容的处理顺序固定：先脱敏、再截断、最后 escapeHtml。脱敏出错时给固定标记，绝不输出原值。
 // 内核自己的值（会话名、路径、操作名）不脱敏，只 escapeHtml。选择器在 store.ts 的 sanitize 里已经按选择器规则脱敏过，这里再过一遍并转义。
 
-const CSP = "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'";
+const CSP = "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'";
 const SHOT_PATH = /^shots\/\d{2,}(-[a-z0-9][a-z0-9-]{0,39})?\.(jpg|png)$/;
+const VIDEO_PATH = /^video\.webm$/;
+const TRACE_PATH = /^trace\.zip$/;
 const DISPLAY_MAX = 500;
 
 const VERDICT_TEXT: Record<VerdictValue, string> = {
@@ -306,6 +308,22 @@ function browserLine(r: RunResult): string {
   return `<p>浏览器：${own(b.label)}${b.version === undefined ? '' : `（${own(b.version)}）`}${notes.length > 0 ? `；${own(notes.join('；'))}` : ''}</p>`;
 }
 
+// 录制（open --record）：没录就整段不出现。视频内嵌（只认固定文件名，不照记录里的任意路径拼地址）；trace 只给打开方法。
+// 文件含页面内容，trace 里还有请求头（cookie、令牌）：提醒按机密保管。
+function recordSection(r: RunResult): string {
+  const rec = r.start.record;
+  if (rec === undefined || rec === null) return '';
+  const video = typeof rec.video === 'string' && VIDEO_PATH.test(rec.video)
+    ? `<video controls preload="metadata" width="640" src="${rec.video}"></video>` : '<p>视频：没有录成</p>';
+  const trace = typeof rec.trace === 'string' && TRACE_PATH.test(rec.trace)
+    ? `<p>trace：<code>${rec.trace}</code>（只截图和网络，没有 DOM 快照）。在记录目录里运行 <code>npx playwright show-trace trace.zip</code> 查看。</p>`
+    : rec.level === 'trace' ? '<p>trace：没有录成</p>' : '';
+  const warnings = Array.isArray(rec.warnings) ? rec.warnings.map((w) => own(w)) : [];
+  return '<section id="record"><h2>录制</h2>'
+    + `<p>范围：${rec.level === 'trace' ? '视频加 trace' : '只录视频'}。这些文件录下了页面上的内容，trace 的请求头里有 cookie 和令牌：这个记录目录按机密保管，不要发出去。</p>`
+    + `${video}${trace}${warnings.length > 0 ? `<h3>录制警告</h3>${listOrNone(warnings)}` : ''}</section>`;
+}
+
 function envSection(r: RunResult): string {
   const caps = r.driver.capabilities;
   const hosts = r.hosts.map((h) => `<li>${page(h.host)}：${own(h.mode)}</li>`);
@@ -338,6 +356,6 @@ export function renderReport(r: RunResult): string {
     + `<meta http-equiv="Content-Security-Policy" content="${CSP}">`
     + `<title>e2e 报告 ${own(r.name)}</title><style>${STYLE}</style></head><body>`
     + `<h1>e2e 报告：${own(r.name)}（${own(r.session)}）</h1>`
-    + verdictSection(r) + failuresSection(r) + notDoneSection(r) + findingsSection(r) + modesSection(r) + writesSection(r) + blockedWritesSection(r) + stepsSection(r) + envSection(r)
+    + verdictSection(r) + failuresSection(r) + notDoneSection(r) + findingsSection(r) + modesSection(r) + writesSection(r) + blockedWritesSection(r) + stepsSection(r) + recordSection(r) + envSection(r)
     + '</body></html>\n';
 }

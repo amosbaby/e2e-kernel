@@ -4,7 +4,7 @@ import type { ProfileInfo } from '../kernel/profiles.ts';
 import type { Rule, RulesFile } from '../kernel/rules.ts';
 import type { StatusResult } from '../kernel/server.ts';
 import { conflictText } from '../shared/protocol.ts';
-import type { CloseResult, OpResult, OpenResult, StepResult, Tallies, VerdictValue } from '../shared/protocol.ts';
+import type { CloseResult, OpResult, OpenResult, RecordRecord, StepResult, Tallies, VerdictValue } from '../shared/protocol.ts';
 import { redactText } from '../shared/redact.ts';
 
 // CLI 的紧凑文本输出。打印的内容都来自内核的回应（内核已经脱敏），这里只排版，不加回任何调用方给的原值。
@@ -98,9 +98,16 @@ function grantLine(r: OpenResult): string[] {
   return [`不允许的域名：经人批准，${g.mode === 'writable' ? `可写（放行 ${Number(g.allow)} 条）` : '只读'}`];
 }
 
+// 录制：open 时说开始录了什么，close 时说留下了哪些文件；有警告一并打出。老内核的回应没有 record：不打。
+function recordLines(rec: RecordRecord | null | undefined, started: boolean): string[] {
+  if (rec === undefined || rec === null) return [];
+  const what = [rec.video === null ? null : '视频', rec.trace === null ? null : 'trace'].filter((x) => x !== null).join('、');
+  return [`${started ? '录制中' : '录制'}：${what === '' ? '没有录成' : what}（范围 ${inline(rec.level)}）`, ...(Array.isArray(rec.warnings) ? rec.warnings : []).map((w) => `录制警告：${inline(w)}`)];
+}
+
 export function formatOpen(r: OpenResult): string {
   return [...identityLine(r), `${inline(r.session)} ${inline(r.name)} 模式 ${inline(r.mode)}`, `地址 ${inline(r.url)}`, `标题 ${inline(r.title)}`, `记录目录 ${inline(r.runDir)}`,
-    ...openProfileLine(r), ...borrowedLine(r), ...grantLine(r), ...waitLine(r), block(r.snapshot)].join('\n');
+    ...openProfileLine(r), ...borrowedLine(r), ...grantLine(r), ...recordLines(r.record, true), ...waitLine(r), block(r.snapshot)].join('\n');
 }
 
 export function formatStep(r: StepResult): string {
@@ -110,7 +117,7 @@ export function formatStep(r: StepResult): string {
 }
 
 export function formatClose(r: CloseResult): string {
-  const out = [`${inline(r.session)} 已收尾`, `报告 ${inline(r.reportPath)}`, `结果 ${inline(r.resultPath)}`, tallyText(r.tallies)];
+  const out = [`${inline(r.session)} 已收尾`, `报告 ${inline(r.reportPath)}`, `结果 ${inline(r.resultPath)}`, tallyText(r.tallies), ...recordLines(r.record, false)];
   if (r.consistency === 'conflict') {
     out.push('结论与记录不一致');
     // 原因来自内核的回应；不认识的值（版本不一致）不打印原文，只给固定说明。

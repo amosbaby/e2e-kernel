@@ -49,7 +49,7 @@ export interface Finding { claim: string; basis: string; verdict?: VerdictValue 
 export interface Supersede { failed: number; by: number }
 // profile：`组` 或 `组/槽`（只在协议层校验类型和长度，规范化和选择在内核里做）。
 // allow：只用在不允许的域名上（弹框里列出来，人选「可写」才生效），在别的域名上给是 usage 错误（内核里判）。
-export interface OpenParams { url: string; viewport?: Viewport; name?: string; touch?: boolean; readonly?: boolean; profile?: string; allow?: AllowItem[] }
+export interface OpenParams { url: string; viewport?: Viewport; name?: string; touch?: boolean; readonly?: boolean; profile?: string; allow?: AllowItem[]; record?: boolean }
 export interface LoginBeginParams { url: string; profile?: string }
 // 放行声明（step 和 open 上提，一律要人批准）：协议层只查形状和长度，规范化（地址写法、operation 名）在内核里做。
 export interface AllowItem { method: string; url: string; operation?: string }
@@ -75,6 +75,14 @@ export function tally(items: readonly { outcome: Outcome }[]): Tallies {
   return t;
 }
 export interface SessionInfo { session: string; name: string; url: string; idleSec: number }
+// open --record：人在弹框里选的范围（level）和实际录到的东西。level 'video' = 只录视频；'trace' = 视频加 trace。
+// video、trace：文件名（相对记录目录）。open 的回应里表示已经开始录；close 之后（result.json 的 start.record）表示文件真的在，没录成或没留下文件是 null。
+// warnings：录制过程里出的问题（固定说明，不含页面内容）；录制出错不会让会话失败。
+export type RecordLevel = 'video' | 'trace';
+export interface RecordRecord { level: RecordLevel; video: string | null; trace: string | null; warnings: string[] }
+export const RECORD_VIDEO_FILE = 'video.webm';
+export const RECORD_TRACE_FILE = 'trace.zip';
+
 export interface OpenResult {
   session: string; name: string; url: string; title: string; mode: Mode; runDir: string; snapshot: string; blocked: 'login' | null; next: string | null;
   profile: string;     // 会话用的 profile key（`组` 或 `组@槽`）
@@ -84,6 +92,7 @@ export interface OpenResult {
   identity: 'ok' | 'mismatch' | 'skipped' | null;
   // 不允许的域名经人批准打开时：人选的是只读还是可写（放行 allow 条）；不是 deny 主机（或老内核的回应）没有这个键或为 null。
   grant?: { mode: 'readonly' | 'writable'; allow: number } | null;
+  record?: RecordRecord | null;   // open --record 时：开始录了什么；没录是 null（老内核的回应没有这个键）
 }
 export interface StepResult {
   session: string; results: OpResult[]; tallies: Tallies; exit: 0 | 10 | 11 | 20; blocked: 'login' | null; next: string | null;
@@ -103,6 +112,7 @@ export function conflictText(c: unknown): string {
 export interface CloseResult {
   session: string; runDir: string; reportPath: string; resultPath: string; tallies: Tallies; consistency: 'ok' | 'conflict'; exit: 0 | 10;
   conflicts?: ConflictReason[];   // consistency 为 conflict 时的原因，和 result.json 的 conflicts 一致
+  record?: RecordRecord | null;   // 本会话录了的话，最终留下了哪些文件（同 result.json 的 start.record）
 }
 
 export const METHODS: readonly Method[] = ['status', 'open', 'step', 'close', 'login.begin', 'login.end'];
@@ -202,12 +212,13 @@ export function validateParams(method: Method, p: unknown): unknown {
       plainObject(p, 'params', []);
       return {};
     case 'open': {
-      const o = plainObject(p, 'params', ['url', 'viewport', 'name', 'touch', 'readonly', 'profile', 'allow']);
+      const o = plainObject(p, 'params', ['url', 'viewport', 'name', 'touch', 'readonly', 'profile', 'allow', 'record']);
       const out: OpenParams = { url: httpUrl(o.url, 'params.url') };
       if (o.viewport !== undefined) out.viewport = viewport(o.viewport, 'params.viewport');
       if (o.name !== undefined) out.name = str(o.name, 'params.name', { min: 1, max: 40, pattern: SESSION_NAME });
       if (o.touch !== undefined) out.touch = bool(o.touch, 'params.touch');
       if (o.readonly !== undefined) out.readonly = bool(o.readonly, 'params.readonly');
+      if (o.record !== undefined) out.record = bool(o.record, 'params.record');
       if (o.profile !== undefined) out.profile = str(o.profile, 'params.profile', { min: 1, max: MAX_PROFILE_ARG });
       if (o.allow !== undefined) out.allow = list(o.allow, 'params.allow', MAX_ALLOW).map((x, i) => allowItem(x, `params.allow[${i}]`));
       return out;

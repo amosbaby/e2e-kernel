@@ -367,7 +367,7 @@ test('buildResult carries the read-only fields through as given', () => {
   assert.deepEqual(r.modes, modes);
   assert.deepEqual(r.rules, { hash: 'sha256:0123456789abcdef', count: 3, pendingHash: 'sha256:fedcba9876543210' });
   assert.equal(r.blocked, 'login');
-  assert.deepEqual(r.start, { url: 'http://localhost/', viewport: null, touch: false, profile: 'default', borrowed: false, deny: null, borrowDeny: null, readonly: true });
+  assert.deepEqual(r.start, { url: 'http://localhost/', viewport: null, touch: false, profile: 'default', borrowed: false, deny: null, borrowDeny: null, record: null, readonly: true });
   const plain = buildResult(input({}));
   assert.deepEqual([plain.modes, plain.rules, plain.blocked, plain.start.readonly], [[], { hash: null, count: 0, pendingHash: null }, null, false]);
 });

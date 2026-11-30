@@ -18,7 +18,7 @@
 node bin/e2k.js open http://localhost:3000/ --name smoke
 ```
 
-`open` 返回会话 id（形如 `s-1a2b3c`，写错会得 2）和第一份快照。`--name` 给报告分组（小写字母、数字和 `-`，首字符是字母或数字，≤40 个字符，默认 `session`）；`--viewport 1280x720`、`--touch` 可选。
+`open` 返回会话 id（形如 `s-1a2b3c`，写错会得 2）和第一份快照。`--name` 给报告分组（小写字母、数字和 `-`，首字符是字母或数字，≤40 个字符，默认 `session`）；`--viewport 1280x720`、`--touch` 可选。`--record` 把会话录成视频（可加 trace）放进记录目录：要人在弹框里批准并选范围（21，批准后原样重试），只能用在默认模式的域名上，MCP 里没有；文件含页面内容，别把记录目录发出去。
 
 ```sh
 node bin/e2k.js step s-1a2b3c '[{"op":"click","target":"e7"},{"op":"assert","kind":"text","target":"#status","cmp":"eq","expected":"Saved"}]'

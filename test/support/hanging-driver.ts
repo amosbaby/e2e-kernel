@@ -26,6 +26,8 @@ export function hangingDriver(pages: Record<string, FakePageSpec>, o: { hangStop
         onPageOpened: (l) => { inst.onPageOpened(l); },
         onNavigationHop: (l) => { inst.onNavigationHop(l); },
         clearCookies: (host) => inst.clearCookies(host),
+        startTrace: () => inst.startTrace(),
+        stopTrace: (path) => inst.stopTrace(path),
         openPage: () => { opened = true; return new Promise<Page>(() => {}); },
       };
       return wrapped;

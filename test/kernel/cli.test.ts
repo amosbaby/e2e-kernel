@@ -154,6 +154,22 @@ test('open --touch goes through, and the help text lists it', async () => {
   const h = io(); assert.equal(await main(['help'], h), 0); assert.match(h.outText(), /open <url> .*--touch/);
 });
 
+test('open --record takes no value (--record=1 is a usage error, nothing is sent), and the help text lists it', async () => {
+  assert.equal(await main(['open', 'http://localhost:5173/', '--record=1'], io()), 2);
+  const h = io(); assert.equal(await main(['help'], h), 0); assert.match(h.outText(), /open <url> .*--record/);
+});
+
+test('formatOpen and formatClose print what was recorded and every warning, and nothing when there is no record', () => {
+  const open = { session: 's-1', name: 'n', url: 'http://localhost/', title: 't', mode: 'default', runDir: '/r', snapshot: '', blocked: null, next: null, profile: 'default', borrowed: false, identity: null } as const;
+  assert.ok(!formatOpen(open).includes('录制'));
+  const out = formatOpen({ ...open, record: { level: 'trace', video: 'video.webm', trace: 'trace.zip', warnings: ['视频没有开始录：x'] } });
+  assert.match(out, /录制中：视频、trace（范围 trace）/);
+  assert.match(out, /录制警告：视频没有开始录：x/);
+  const close = { session: 's-1', runDir: '/r', reportPath: '/r/report.html', resultPath: '/r/result.json', tallies: { ok: 0, match: 0, mismatch: 0, failed: 0, notRun: 0 }, consistency: 'ok', exit: 0 } as const;
+  assert.ok(!formatClose(close).includes('录制'));
+  assert.match(formatClose({ ...close, record: { level: 'video', video: null, trace: null, warnings: [] } }), /录制：没有录成（范围 video）/);
+});
+
 test('open --readonly is passed to the kernel (mode read-only), shown in the text output, and listed in help', async () => {
   const j = io(); assert.equal(await main(['open', 'http://localhost:5173/', '--readonly', '--json'], j), 0);
   const r = JSON.parse(j.outText()) as OpenResult; assert.equal(r.mode, 'readonly');

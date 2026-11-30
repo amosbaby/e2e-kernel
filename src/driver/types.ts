@@ -125,6 +125,11 @@ export interface Instance {
   clearCookies(host: string): Promise<void>;                                         // 清掉这个主机自己的 cookie（见上面的约定）
   // 页面：打开一个空白页，由内核再 goto；touch 只对这一页模拟触屏（不能模拟就抛错，不留页）；foreground 只给登录窗口（要人来操作）：前台创建，缺省后台创建（不抢前台）
   openPage(o: { viewport?: Viewport; touch?: boolean; foreground?: true }): Promise<Page>;
+  // 录制（open --record，见 docs/reference.md 的 Recording）：trace 是 context 级的，会录进这个实例上所有的页（含弹窗），
+  // 所以内核只在实例上没有别的会话和登录页时才开它（claimRecord）。只录截图和网络，不带 DOM 快照和源码；
+  // trace.network 里的请求头含 cookie、令牌，文件按机密对待。stopTrace 把 zip 写到 path；没开过或开不了抛 DriverError。
+  startTrace(): Promise<void>;
+  stopTrace(path: string): Promise<void>;
 }
 
 export interface Page {
@@ -155,5 +160,9 @@ export interface Page {
   // frames：探测结束时各 frame 的地址（对内核不透明，只用来比较两次探测之间页面有没有换文档）。
   // 不抛 DriverError 以外的错；页面已关则抛 DriverError。
   hasPasswordLikeField(): Promise<PasswordProbe>;
+  // 录像：只录这一页（webm，Playwright 自带的编码器，不用系统 ffmpeg）；弹窗和新标签页不录。size 是画面大小。
+  // stopVideo 之后文件才完整：先 stop 再关页。开不了或停不了抛 DriverError。
+  startVideo(path: string, size: Viewport): Promise<void>;
+  stopVideo(): Promise<void>;
   close(): Promise<void>;                                                            // 收尾
 }

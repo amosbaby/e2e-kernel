@@ -1944,3 +1944,60 @@ test('identity probe reads: css= counts the matches without waiting, a second ma
   await assert.rejects(page.text({ target: 'css=#nope' }), (e: unknown) => e instanceof DriverError && e.kind === 'not-found');
   assert.ok(Date.now() - t0 < ACTION_WAIT_MS, 'none of these waited for an element to appear');
 });
+
+// ---- 录制（open --record 的驱动部分）：视频是页的，trace 是实例的，都不碍规则拦截 ----
+
+const hasBinary = (name: string): boolean => {
+  try {
+    execFileSync(name, ['-version'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test('recording: a real video (webm) of one page and a real trace (zip) of the instance are written, and the request handler still sees the requests while both run', { timeout: 120_000 }, async () => {
+  const dir = makeTmp('e2k-record-');
+  const rec = await inst.openPage({ viewport: { width: 800, height: 600 } });
+  const video = join(dir, 'video.webm');
+  const trace = join(dir, 'trace.zip');
+  try {
+    await rec.startVideo(video, { width: 800, height: 600 });
+    await inst.startTrace();
+    try {
+      await rec.goto(server.origin + '/index.html');
+      await rec.evaluate(`document.body.style.background = '#fc0'`);
+      await sleep(600);
+    } finally {
+      await rec.stopVideo();
+      await inst.stopTrace(trace);
+    }
+    assert.ok(seen.some((r) => r.url === server.origin + '/index.html'), 'the page request went through the handler while recording');
+  } finally {
+    await rec.close().catch(() => {});
+  }
+  const webm = readFileSync(video);
+  assert.ok(webm.length > 200, 'the video is not empty');
+  assert.deepEqual([...webm.subarray(0, 4)], [0x1a, 0x45, 0xdf, 0xa3], 'a webm file starts with an EBML header');
+  const zip = readFileSync(trace);
+  assert.deepEqual([...zip.subarray(0, 2)], [0x50, 0x4b], 'a zip file');
+  if (hasBinary('ffprobe')) {
+    const info = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_name,width,height', '-of', 'csv=p=0', video], { encoding: 'utf8' });
+    assert.match(info, /vp\d+,800,600/);
+  }
+  if (hasBinary('unzip')) {
+    const names = execFileSync('unzip', ['-Z1', trace], { encoding: 'utf8' }).split('\n');
+    assert.ok(names.includes('trace.trace') && names.includes('trace.network'), names.join(','));
+    assert.ok(!names.some((n) => n.startsWith('resources/src@')), 'no source files in the trace');
+  }
+});
+
+test('recording: stopping a trace that was never started is a DriverError, and a trace can be started again after it was stopped', { timeout: 60_000 }, async () => {
+  const dir = makeTmp('e2k-record-');
+  await assert.rejects(inst.stopTrace(join(dir, 'x.zip')), (e: unknown) => e instanceof DriverError);
+  await inst.startTrace();
+  await inst.stopTrace(join(dir, 'a.zip'));
+  await inst.startTrace();
+  await inst.stopTrace(join(dir, 'b.zip'));
+  assert.ok(existsSync(join(dir, 'b.zip')));
+});

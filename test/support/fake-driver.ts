@@ -35,7 +35,11 @@ interface Host {
   record(call: Call): void;
   specFor(url: string): FakePageSpec;
   allPages(): readonly FakePage[];
+  readonly recordFails: ReadonlySet<RecordFail>;
 }
+
+// 测试里让录制的哪一步失败（见 FakeDriver.recordFails）。
+export type RecordFail = 'video-start' | 'video-stop' | 'trace-start' | 'trace-stop' | 'video-no-file' | 'trace-no-file';
 
 class FakePage implements Page {
   readonly id: string;
@@ -240,6 +244,20 @@ class FakePage implements Page {
     return { stable, isPassword: el.password === true, kind: el.kind ?? 'other' };
   }
 
+  // 录像：写一个小文件当产物（内核收尾时看文件在不在）；recordFails 可以让某一步失败或不留文件。
+  videoPath: string | undefined;
+  async startVideo(path: string, size: Viewport): Promise<void> {
+    this.enter('startVideo', [path, size]);
+    if (this.host.recordFails.has('video-start')) throw new DriverError('other', 'screencast failed to start');
+    this.videoPath = path;
+  }
+
+  async stopVideo(): Promise<void> {
+    this.enter('stopVideo', []);
+    if (this.host.recordFails.has('video-stop')) throw new DriverError('other', 'screencast failed to stop');
+    if (this.videoPath !== undefined && !this.host.recordFails.has('video-no-file')) await writeFile(this.videoPath, 'fake-webm');
+  }
+
   // 调用方主动关的页也触发 onClosed（和真实浏览器一致）；已关的页再 close 会在 enter 里抛错，不会再触发。
   async close(): Promise<void> {
     this.enter('close', []);
@@ -258,6 +276,9 @@ class FakeInstance implements Instance {
   readonly pageOpenedListeners: ((page: Page, openerId: string | null) => void)[] = [];
   readonly hopListeners: ((e: { pageId: string; url: string }) => void)[] = [];
   readonly clearedHosts: string[] = [];   // clearCookies 收到的主机，按调用顺序
+  recordFails: ReadonlySet<RecordFail> = new Set();   // 驱动在 launch 时换成共享的那一份
+  traceOn = false;
+  readonly traceCalls: string[] = [];     // 'start' / 'stop'，按调用顺序
   private readonly openPageImpl: (o: { viewport?: Viewport; foreground?: true }) => Promise<Page>;
 
   constructor(openPageImpl: (inst: FakeInstance, o: { viewport?: Viewport; foreground?: true }) => Promise<Page>) {
@@ -316,6 +337,22 @@ class FakeInstance implements Instance {
   openPage(o: { viewport?: Viewport; foreground?: true }): Promise<Page> {
     return this.openPageImpl(o);
   }
+
+  async startTrace(): Promise<void> {
+    this.traceCalls.push('start');
+    if (this.closed) throw new DriverError('other', 'browser is closed');
+    if (this.recordFails.has('trace-start')) throw new DriverError('other', 'tracing failed to start');
+    this.traceOn = true;
+  }
+
+  async stopTrace(path: string): Promise<void> {
+    this.traceCalls.push('stop');
+    if (this.closed) throw new DriverError('other', 'browser is closed');
+    if (this.recordFails.has('trace-stop')) throw new DriverError('other', 'tracing failed to stop');
+    if (!this.traceOn) throw new DriverError('other', 'tracing was not started');
+    this.traceOn = false;
+    if (!this.recordFails.has('trace-no-file')) await writeFile(path, 'fake-trace-zip');
+  }
 }
 
 export class FakeDriver implements Driver {
@@ -323,6 +360,7 @@ export class FakeDriver implements Driver {
   readonly capabilities: Capabilities;
   readonly calls: Call[] = [];
   browser?: BrowserInfo;                   // 测试里设上就像真驱动：profile 和 provider 的绑定检查才会生效
+  readonly recordFails = new Set<RecordFail>();   // 测试里往里加：让录制的某一步失败
   readonly noRedirectIds: string[] = [];   // handler 回了 continue 且带 followRedirects: false 的请求 id
   // 每次 launch 收到的 profile，按启动顺序；下标就是 closeInstance 的参数。
   readonly launched: { name: string; userDataDir: string }[] = [];
@@ -352,6 +390,7 @@ export class FakeDriver implements Driver {
       record: (call) => { this.calls.push(call); },
       specFor: (url) => (Object.hasOwn(this.pageSpecs, url) ? this.pageSpecs[url] as FakePageSpec : {}),
       allPages: () => this.pages,
+      recordFails: this.recordFails,
     };
   }
 
@@ -380,6 +419,7 @@ export class FakeDriver implements Driver {
     this.launched.push({ ...profile });
     this.launchOpts.push(opts);
     const inst = new FakeInstance((i, o) => this.openPageIn(i, o));
+    inst.recordFails = this.recordFails;
     this.instances.push(inst);
     return inst;
   }

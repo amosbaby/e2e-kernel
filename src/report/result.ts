@@ -5,7 +5,7 @@ import { E2kError } from '../shared/errors.ts';
 import { READ_OPS } from '../shared/ops.ts';
 import type { Op, Viewport } from '../shared/ops.ts';
 import { tally } from '../shared/protocol.ts';
-import type { ConflictReason, Finding, Mode, Supersede, Tallies, Verdict } from '../shared/protocol.ts';
+import type { ConflictReason, Finding, Mode, RecordRecord, Supersede, Tallies, Verdict } from '../shared/protocol.ts';
 import { redactSelector, safely } from '../shared/redact.ts';
 
 // 一场会话的结果（设计 5.3「留痕」）。字段名不得是脱敏意义上的敏感键（名字里不能带 auth、token 一类的片段）：
@@ -17,7 +17,7 @@ export interface RunInput {
   kernelVersion: string; session: string; name: string; startedAt: Date; endedAt: Date; closedBy: ClosedBy;
   // borrowed：借用了别的组的登录（没给就是 false）；deny：open 时人批准的不允许的域名授权（没有或没给是 null）；
   // borrowDeny：借用授权覆盖的组名（借的组里有不允许的域名、人批准了借用；没有或没给是 null）。
-  start: { url: string; viewport: Viewport | null; touch: boolean; profile: string; borrowed?: boolean; deny?: DenyGrantRecord | null; borrowDeny?: string | null };
+  start: { url: string; viewport: Viewport | null; touch: boolean; profile: string; borrowed?: boolean; deny?: DenyGrantRecord | null; borrowDeny?: string | null; record?: RecordRecord | null };
   driver: { name: string; capabilities: Capabilities; browser?: BrowserInfo };   // browser：驱动实际用的浏览器（假驱动没有）
   actions: ActionRecord[]; writes: WriteRecord[]; unattributedWrites: WriteRecord[];
   hosts: { host: string; mode: Mode }[]; webSockets: number;
@@ -63,7 +63,7 @@ export interface BlockedSummaryRow { host: string; method: string; reason: Block
 
 export interface RunResult {
   schema: 1; kernelVersion: string; session: string; name: string; startedAt: string; endedAt: string; closedBy: ClosedBy;
-  start: Omit<RunInput['start'], 'borrowed' | 'deny' | 'borrowDeny'> & { borrowed: boolean; deny: DenyGrantRecord | null; borrowDeny: string | null; readonly: boolean }; driver: RunInput['driver']; hosts: RunInput['hosts'];
+  start: Omit<RunInput['start'], 'borrowed' | 'deny' | 'borrowDeny' | 'record'> & { borrowed: boolean; deny: DenyGrantRecord | null; borrowDeny: string | null; record: RecordRecord | null; readonly: boolean }; driver: RunInput['driver']; hosts: RunInput['hosts'];
   modes: ModeChange[]; rules: RunInput['rules'];
   verdict: Verdict | null; findings: Finding[]; notDone: string[]; superseded: SupersededEntry[];
   declarations: DeclarationRecord[];
@@ -212,6 +212,7 @@ export function buildResult(input: RunInput): RunResult {
       ...input.start, borrowed: input.start.borrowed === true, readonly: input.forced,
       deny: input.start.deny === undefined || input.start.deny === null ? null : { ...input.start.deny, allow: input.start.deny.allow.map((a) => ({ ...a })) },
       borrowDeny: input.start.borrowDeny ?? null,
+      record: input.start.record === undefined || input.start.record === null ? null : { ...input.start.record, warnings: [...input.start.record.warnings] },
     },
     driver: { name: input.driver.name, capabilities: { ...input.driver.capabilities }, ...(input.driver.browser === undefined ? {} : { browser: { ...input.driver.browser } }) },
     hosts: input.hosts.map((h) => ({ ...h })),

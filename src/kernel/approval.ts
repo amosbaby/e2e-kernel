@@ -112,7 +112,7 @@ export const noDialog: Dialog = {
   show: async () => ({ kind: 'unavailable', why: '内核以 --no-dialogs 启动' }),
 };
 
-export type ApprovalKind = 'rules' | 'writes' | 'login' | 'deny' | 'borrow';
+export type ApprovalKind = 'rules' | 'writes' | 'login' | 'deny' | 'borrow' | 'record';
 export type ApprovalState =
   | { status: 'approved'; button: string }
   | { status: 'denied'; cooling: boolean }

@@ -1106,6 +1106,62 @@ test('the MCP shell over stdio: initialize, tools/list, open, step, close agains
   }
 });
 
+// ---- 录制（open --record）：真浏览器、真内核、真 CLI；人在框里选「视频和 trace」 ----
+
+test('open --record: a person approves, the session records a video and a trace, a second session on that profile is busy, and the files and the report are real', { timeout: 240_000 }, async () => {
+  const own = makeTmpHome();
+  const dialog = fakeDialog((r: DialogRequest): DialogResult => (r.title.includes('录制会话') ? { kind: 'button', button: '视频和 trace' } : approving(r)));
+  const k = await startKernel({ focus: noFocus, home: own.home, driver: createPlaywrightDriver(), dialog });
+  try {
+    const ask = await e2kAt(own.home, undefined, 'open', origin + '/index.html', '--record', '--name', 'rec', '--json');
+    assert.equal(ask.code, 21, 'the person is asked first');
+    await settle();
+    const opened = await e2kAt(own.home, undefined, 'open', origin + '/index.html', '--record', '--name', 'rec', '--json');
+    assert.equal(opened.code, 0, opened.err);
+    const open = JSON.parse(opened.out);
+    assert.deepEqual(open.record, { level: 'trace', video: 'video.webm', trace: 'trace.zip', warnings: [] });
+    assert.equal(dialog.requests.filter((r) => r.title.includes('录制会话')).length, 1);
+
+    const other = await e2kAt(own.home, undefined, 'open', origin + '/index.html', '--name', 'plain', '--json');
+    assert.notEqual(other.code, 0, 'the profile is taken by the trace');
+    assert.match(other.err + other.out, /trace/);
+
+    const ref = /button "Add" \[ref=(e\d+)\]/.exec(open.snapshot)![1]!;
+    const step = await e2kAt(own.home, JSON.stringify([{ op: 'click', target: ref }, { op: 'wait', for: { text: 'Added' } }, { op: 'screenshot' }]), 'step', open.session, '--stdin', '--json');
+    assert.equal(step.code, 0, step.out + step.err);
+    await settle(800);
+
+    const close = JSON.parse((await e2kAt(own.home, undefined, 'close', open.session, '--verdict', 'undetermined', '--because', 'record', '--json')).out);
+    assert.deepEqual(close.record, { level: 'trace', video: 'video.webm', trace: 'trace.zip', warnings: [] });
+    const video = readFileSync(join(close.runDir, 'video.webm'));
+    assert.deepEqual([...video.subarray(0, 4)], [0x1a, 0x45, 0xdf, 0xa3]);
+    assert.deepEqual([...readFileSync(join(close.runDir, 'trace.zip')).subarray(0, 2)], [0x50, 0x4b]);
+    for (const f of ['video.webm', 'trace.zip']) assert.equal(statSync(join(close.runDir, f)).mode & 0o777, 0o600, f);
+    const result = JSON.parse(readFileSync(close.resultPath, 'utf8'));
+    assert.deepEqual(result.start.record, close.record);
+    const html = readFileSync(close.reportPath, 'utf8');
+    assert.match(html, /<video controls preload="metadata" width="640" src="video\.webm">/);
+    assert.match(html, /show-trace trace\.zip/);
+
+    // 收尾后这个 profile 放开了，普通会话照常开；它的记录里没有录制
+    const plain = JSON.parse((await e2kAt(own.home, undefined, 'open', origin + '/index.html', '--name', 'plain', '--json')).out);
+    const plainClose = JSON.parse((await e2kAt(own.home, undefined, 'close', plain.session, '--verdict', 'undetermined', '--because', 'plain', '--json')).out);
+    assert.equal(JSON.parse(readFileSync(plainClose.resultPath, 'utf8')).start.record, null);
+    assert.equal(existsSync(join(plainClose.runDir, 'video.webm')), false);
+
+    // 录过的会话照样能存成用例，用例里没有录制的痕迹
+    const caseDir = mkdtempSync(join(tmpdir(), 'e2k-reccase-'));   // --out 不能在状态目录里
+    const caseFile = join(caseDir, 'rec.case.json');
+    const saved = await e2kAt(own.home, undefined, 'save-case', open.session, '--out', caseFile, '--json');
+    assert.equal(saved.code, 0, saved.out + saved.err);
+    assert.doesNotMatch(readFileSync(caseFile, 'utf8'), /record|trace|video/i);
+    rmSync(caseDir, { recursive: true, force: true });
+  } finally {
+    await k.stop();
+    own.cleanup();
+  }
+});
+
 test('permissions and shutdown', { timeout: 180_000 }, async () => {
   assert.equal(statSync(home.root).mode & 0o777, 0o700);
   assert.equal(statSync(home.socket).mode & 0o777, 0o600);

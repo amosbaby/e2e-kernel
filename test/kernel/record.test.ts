@@ -1,0 +1,249 @@
+import { afterEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { Approvals } from '../../src/kernel/approval.ts';
+import type { DialogRequest, DialogResult } from '../../src/kernel/approval.ts';
+import { ApprovalStore } from '../../src/kernel/approval-store.ts';
+import { noFocus } from '../../src/kernel/focus.ts';
+import { defaultOnlyResolver } from '../../src/kernel/mode.ts';
+import type { ModeResolver } from '../../src/kernel/mode.ts';
+import { SessionManager } from '../../src/kernel/sessions.ts';
+import { allowAllPolicy } from '../../src/kernel/write-policy.ts';
+import type { RunResult } from '../../src/report/result.ts';
+import { E2kError } from '../../src/shared/errors.ts';
+import { validateParams } from '../../src/shared/protocol.ts';
+import { FakeDriver } from '../support/fake-driver.ts';
+import type { FakePageSpec, RecordFail } from '../support/fake-driver.ts';
+import { fakeDialog } from '../support/fake-dialog.ts';
+import { makeTmpHome } from '../support/tmp-home.ts';
+
+// open --record：人批准并选范围、只录视频 / 视频加 trace、trace 独占实例、录制出错不拖垮会话、异常收尾保住已录的部分。
+
+const URL_HOME = 'http://localhost:5173/';
+const HOME_PAGE: FakePageSpec = { snapshot: '- button "Add" [ref=e2]', elements: { e2: {} } };
+const RECORD_TITLE = '录制会话';
+const isCode = (code: string) => (e: unknown): boolean => e instanceof E2kError && e.code === code;
+
+const cleanups: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const c of cleanups.splice(0)) await c();
+});
+
+type Answer = '只录视频' | '视频和 trace' | '拒绝' | 'hold';
+
+function setup(answer: Answer, o: { modes?: ModeResolver } = {}) {
+  const tmp = makeTmpHome();
+  const fake = new FakeDriver({ pages: { [URL_HOME]: HOME_PAGE, 'http://localhost:5173/down': { gotoFailWith: 'timeout' } } });
+  const dialog = fakeDialog((r: DialogRequest): DialogResult | Promise<DialogResult> => {
+    if (!r.title.includes(RECORD_TITLE)) return { kind: 'unavailable', why: 'unexpected box' };
+    return answer === 'hold' ? new Promise<DialogResult>(() => {}) : { kind: 'button', button: answer };
+  });
+  const sm = new SessionManager({
+    driver: fake, home: tmp.home, modes: o.modes ?? defaultOnlyResolver, policy: allowAllPolicy,
+    idleMs: 15 * 60_000, keepRuns: 20, now: () => new Date(), kernelVersion: '0.1.0', log: () => {},
+    approvals: new Approvals(dialog, () => {}), store: ApprovalStore.open(tmp.home.approvalsFile, () => {}), focus: noFocus,
+  });
+  cleanups.push(async () => { await sm.shutdown(); tmp.cleanup(); });
+  return { sm, fake, dialog, home: tmp.home };
+}
+
+const settle = (): Promise<void> => sleep(5);
+const resultOf = (runDir: string): RunResult => JSON.parse(readFileSync(join(runDir, 'result.json'), 'utf8')) as RunResult;
+const instanceOf = (fake: FakeDriver, i = 0) => (fake as unknown as { instances: { traceCalls: string[]; traceOn: boolean }[] }).instances[i]!;
+const mode = (p: string): number => statSync(p).mode & 0o777;
+
+// 开一场录制的会话：第一次发问，等人点完，第二次原样重试。
+async function openRecorded(sm: SessionManager, extra: Record<string, unknown> = {}) {
+  const params = { url: URL_HOME, record: true, ...extra };
+  await assert.rejects(sm.open(params), isCode('wait-approval'));
+  await settle();
+  return sm.open(params);
+}
+
+test('the open params take record as a boolean and nothing else', () => {
+  assert.deepEqual(validateParams('open', { url: URL_HOME, record: true }), { url: URL_HOME, record: true });
+  for (const record of ['yes', 1, null, {}]) assert.throws(() => validateParams('open', { url: URL_HOME, record }), isCode('usage'));
+});
+
+test('open --record asks a person and answers 21 until they click: the box names the session, the host and what is recorded; no browser, no page before the answer', async () => {
+  const { sm, fake, dialog } = setup('hold');
+  await assert.rejects(sm.open({ url: URL_HOME, record: true }), isCode('wait-approval'));
+  await assert.rejects(sm.open({ url: URL_HOME, record: true }), (e: E2kError) => e.code === 'wait-approval' && /录制会话/.test(e.message));
+  assert.equal(dialog.requests.length, 1, 'the retry meets the same box');
+  const req = dialog.requests[0]!;
+  assert.match(req.title, /^e2k：录制会话（请求 a-[0-9a-f]{6}）$/);
+  assert.deepEqual(req.buttons, ['拒绝', '只录视频', '视频和 trace']);
+  assert.equal(req.defaultButton, '拒绝');
+  const text = req.lines.join('\n');
+  assert.match(text, /会话：session（profile default）/);
+  assert.match(text, /页面所在主机：localhost/);
+  assert.match(text, /cookie 和令牌/);
+  assert.deepEqual([fake.launches, fake.openPages(), sm.list()], [0, [], []]);
+});
+
+test('without --record nothing is asked and nothing is recorded: no record key in the replies, start.record is null', async () => {
+  const { sm, fake, dialog } = setup('只录视频');
+  const r = await sm.open({ url: URL_HOME });
+  assert.equal('record' in r, false);
+  assert.equal(dialog.requests.length, 0);
+  assert.equal(fake.calls.some((c) => c.method === 'startVideo'), false);
+  const closed = await sm.close({ session: r.session });
+  assert.equal('record' in closed, false);
+  assert.equal(resultOf(closed.runDir).start.record, null);
+});
+
+test('a refusal is final: usage error, the instance is not started', async () => {
+  const { sm, fake } = setup('拒绝');
+  await assert.rejects(sm.open({ url: URL_HOME, record: true }), isCode('wait-approval'));
+  await settle();
+  await assert.rejects(sm.open({ url: URL_HOME, record: true }), (e: E2kError) => e.code === 'usage' && /拒绝了录制/.test(e.message));
+  assert.deepEqual([fake.launches, fake.openPages()], [0, []]);
+});
+
+test('--record is refused outright (no box) on a host that is not in default mode', async () => {
+  const readonlyHosts: ModeResolver = { ...defaultOnlyResolver, resolve: () => 'readonly' };
+  const { sm, dialog } = setup('只录视频', { modes: readonlyHosts });
+  await assert.rejects(sm.open({ url: URL_HOME, record: true }), (e: E2kError) => e.code === 'usage' && /默认模式/.test(e.message));
+  assert.equal(dialog.requests.length, 0, 'refused before any box');
+});
+
+test('answered 只录视频: video only, started before the first goto, sized by the viewport, stopped before the page is closed; the files are private and the report embeds the video', async () => {
+  const { sm, fake, dialog } = setup('只录视频');
+  const opened = await openRecorded(sm, { viewport: { width: 800, height: 600 } });
+  assert.equal(dialog.requests.length, 1);
+  assert.deepEqual(opened.record, { level: 'video', video: 'video.webm', trace: null, warnings: [] });
+  const names = fake.calls.map((c) => c.method);
+  assert.ok(names.indexOf('startVideo') < names.indexOf('goto'), 'recording starts before the first screen');
+  assert.deepEqual(fake.calls.find((c) => c.method === 'startVideo')!.args, [join(opened.runDir, 'video.webm'), { width: 800, height: 600 }]);
+  assert.deepEqual(instanceOf(fake).traceCalls, [], 'video only: no trace');
+  const closed = await sm.close({ session: opened.session });
+  const after = fake.calls.map((c) => c.method);
+  assert.ok(after.lastIndexOf('stopVideo') < after.lastIndexOf('close'), 'the video is stopped while the page is still open');
+  assert.deepEqual(closed.record, { level: 'video', video: 'video.webm', trace: null, warnings: [] });
+  assert.equal(existsSync(join(closed.runDir, 'video.webm')), true);
+  assert.equal(existsSync(join(closed.runDir, 'trace.zip')), false);
+  assert.equal(mode(join(closed.runDir, 'video.webm')), 0o600);
+  assert.deepEqual(resultOf(closed.runDir).start.record, { level: 'video', video: 'video.webm', trace: null, warnings: [] });
+  const html = readFileSync(join(closed.runDir, 'report.html'), 'utf8');
+  assert.match(html, /<video controls preload="metadata" width="640" src="video\.webm"><\/video>/);
+  assert.match(html, /media-src 'self'/);
+  assert.doesNotMatch(html, /show-trace/);
+  assert.doesNotMatch(html, /<script/i);
+});
+
+test('answered 视频和 trace: both files are kept, the trace is started and stopped once, and the report says how to open it', async () => {
+  const { sm, fake } = setup('视频和 trace');
+  const opened = await openRecorded(sm);
+  assert.deepEqual(opened.record, { level: 'trace', video: 'video.webm', trace: 'trace.zip', warnings: [] });
+  const closed = await sm.close({ session: opened.session });
+  assert.deepEqual(instanceOf(fake).traceCalls, ['start', 'stop']);
+  assert.deepEqual(closed.record, { level: 'trace', video: 'video.webm', trace: 'trace.zip', warnings: [] });
+  assert.equal(mode(join(closed.runDir, 'trace.zip')), 0o600);
+  const html = readFileSync(join(closed.runDir, 'report.html'), 'utf8');
+  assert.match(html, /npx playwright show-trace trace\.zip/);
+  assert.match(html, /cookie 和令牌/);
+});
+
+test('trace takes the instance alone: a plain open and a login on the same profile are busy while it runs, a free profile is unaffected, and closing frees the instance', async () => {
+  const { sm } = setup('视频和 trace');
+  const rec = await openRecorded(sm);
+  await assert.rejects(sm.open({ url: URL_HOME, name: 'other' }), (e: E2kError) => e.code === 'busy' && /trace/.test(e.message));
+  await assert.rejects(sm.loginBegin({ url: URL_HOME }), (e: E2kError) => e.code === 'busy' && /trace/.test(e.message));
+  const free = await sm.open({ url: URL_HOME, name: 'free', profile: 'default/t2' });   // 另一个槽：另一个浏览器实例
+  await sm.close({ session: free.session });
+  await sm.close({ session: rec.session });
+  const again = await sm.open({ url: URL_HOME, name: 'again' });
+  await sm.close({ session: again.session });
+});
+
+test('a trace request on a profile that already has a session is busy, keeps the approval, and goes through on a plain retry once the other session is closed', async () => {
+  const { sm, dialog } = setup('视频和 trace');
+  const other = await sm.open({ url: URL_HOME, name: 'other' });
+  await assert.rejects(sm.open({ url: URL_HOME, record: true }), isCode('wait-approval'));
+  await settle();
+  await assert.rejects(sm.open({ url: URL_HOME, record: true }), (e: E2kError) => e.code === 'busy' && /独占/.test(e.message));
+  await sm.close({ session: other.session });
+  const rec = await sm.open({ url: URL_HOME, record: true });
+  assert.equal(rec.record?.trace, 'trace.zip');
+  assert.equal(dialog.requests.length, 1, 'the person is not asked a second time');
+  await sm.close({ session: rec.session });
+});
+
+test('video only does not take the instance: another session can open next to it', async () => {
+  const { sm } = setup('只录视频');
+  const rec = await openRecorded(sm);
+  const other = await sm.open({ url: URL_HOME, name: 'other' });
+  await sm.close({ session: other.session });
+  await sm.close({ session: rec.session });
+});
+
+const FAILS: [RecordFail[], (r: RunResult['start']['record']) => void][] = [
+  [['video-start'], (r) => { assert.equal(r?.video, null); assert.match(r?.warnings[0] ?? '', /视频没有开始录/); assert.equal(r?.trace, 'trace.zip'); }],
+  [['trace-start'], (r) => { assert.equal(r?.trace, null); assert.match(r?.warnings[0] ?? '', /trace 没有开始录/); assert.equal(r?.video, 'video.webm'); }],
+  [['video-stop', 'video-no-file'], (r) => { assert.equal(r?.video, null); assert.match((r?.warnings ?? []).join('|'), /视频没有正常停下.*视频文件没有留下/); }],
+  [['trace-stop'], (r) => { assert.equal(r?.trace, null); assert.match((r?.warnings ?? []).join('|'), /trace 没有正常停下.*trace 文件没有留下/); }],
+  [['trace-no-file'], (r) => { assert.equal(r?.trace, null); assert.match((r?.warnings ?? []).join('|'), /trace 文件没有留下/); }],
+];
+for (const [fails, check] of FAILS) {
+  test(`recording trouble (${fails.join(' + ')}) never fails the session: it is a warning, and the report is still written`, async () => {
+    const { sm, fake } = setup('视频和 trace');
+    for (const f of fails) fake.recordFails.add(f);
+    const opened = await openRecorded(sm);
+    const step = await sm.step({ session: opened.session, ops: [{ op: 'snapshot' }] });
+    assert.equal(step.exit, 0, 'the session works as usual');
+    const closed = await sm.close({ session: opened.session });
+    assert.equal(existsSync(join(closed.runDir, 'report.html')), true);
+    check(resultOf(closed.runDir).start.record);
+    assert.deepEqual(closed.record, resultOf(closed.runDir).start.record);
+  });
+}
+
+test('a start failure shows up in the open reply as a warning, and the report says the video was not recorded', async () => {
+  const { sm, fake } = setup('只录视频');
+  fake.recordFails.add('video-start');
+  const opened = await openRecorded(sm);
+  assert.equal(opened.record?.video, null);
+  assert.match(opened.record?.warnings[0] ?? '', /视频没有开始录/);
+  const closed = await sm.close({ session: opened.session });
+  const html = readFileSync(join(closed.runDir, 'report.html'), 'utf8');
+  assert.match(html, /视频：没有录成/);
+  assert.doesNotMatch(html, /<video/);
+});
+
+test('the browser going away mid-session still ends the session with a report that says what could not be stopped, and frees the next session', async () => {
+  const { sm, fake } = setup('视频和 trace');
+  const opened = await openRecorded(sm);
+  fake.closeInstance(0);   // 浏览器没了
+  await sleep(50);
+  const result = resultOf(opened.runDir);
+  assert.equal(result.closedBy, 'browser-gone');
+  assert.equal(result.start.record?.level, 'trace');
+  assert.ok((result.start.record?.warnings.length ?? 0) > 0);
+  const next = await sm.open({ url: URL_HOME, name: 'next' });   // 新实例，没被旧的独占挡住
+  await sm.close({ session: next.session });
+});
+
+test('a kernel shutdown stops the recording like a close does', async () => {
+  const { sm, fake } = setup('视频和 trace');
+  const opened = await openRecorded(sm);
+  await sm.shutdown();
+  assert.equal(resultOf(opened.runDir).closedBy, 'kernel-shutdown');
+  assert.equal(existsSync(join(opened.runDir, 'video.webm')), true);
+  assert.equal(existsSync(join(opened.runDir, 'trace.zip')), true);
+  assert.equal(instanceOf(fake).traceOn, false);
+});
+
+test('an open that fails after recording started leaves no run dir behind and does not keep the instance: a trace session can start right after', async () => {
+  const { sm, fake, home } = setup('视频和 trace');
+  const params = { url: 'http://localhost:5173/down', record: true, name: 'doomed' };
+  await assert.rejects(sm.open(params), isCode('wait-approval'));
+  await settle();
+  await assert.rejects(sm.open(params), (e: E2kError) => e.code === 'action-failed');
+  const doomedDir = join(home.runsDir, 'doomed');
+  assert.deepEqual(existsSync(doomedDir) ? readdirSync(doomedDir) : [], [], 'no run dir left');
+  assert.equal(instanceOf(fake).traceOn, false);
+  const ok = await openRecorded(sm, { name: 'fine' });
+  assert.equal(ok.record?.trace, 'trace.zip');
+});
