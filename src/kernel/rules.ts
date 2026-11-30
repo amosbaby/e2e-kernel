@@ -659,12 +659,16 @@ export function createRulesResolver(file: string, store: ApprovalStore, io: Rule
   let pending: { hash: string | null; shortHash: string | null; text: string | null; rules: Rules | null; summary: string[] } | null = null;
   let error: string | null = null;
   let approvalsChanged = false;
+  // 最近一次读懂的待批规则：文件之后被改坏或被删时，未批准的收紧（只读 / 不允许）仍照它算，不能靠破坏文件绕过。
+  // 人批准、文件改回和已批准的一致（放弃）、或文件换成另一份读得懂的规则时才换掉。只在内存里：内核重启后丢。
+  let held: Rules | null = null;
 
   const refresh = (): void => {
-    const c = compareWithApproved(loadFile(file, io), snap, store.get().hostModes);
-    if (c.kind === 'changed') { pending = { hash: c.hash, shortHash: c.shortHash, text: c.text, rules: c.rules, summary: c.summary }; error = null; }
+    const loaded = loadFile(file, io);
+    const c = compareWithApproved(loaded, snap, store.get().hostModes);
+    if (c.kind === 'changed') { pending = { hash: c.hash, shortHash: c.shortHash, text: c.text, rules: c.rules, summary: c.summary }; error = null; if (c.rules !== null) held = c.rules; }
     else if (c.kind === 'error') { pending = null; error = c.error; }
-    else { pending = null; error = null; }
+    else { pending = null; error = null; if (loaded.kind !== 'absent') held = null; }   // 文件在、且和已批准的一致才算放弃；没批准过任何规则时删文件也是「一致」，但不算放弃
     approvalsChanged = store.externallyChanged();
   };
 
@@ -672,7 +676,7 @@ export function createRulesResolver(file: string, store: ApprovalStore, io: Rule
   const approvedRule = (host: string): RuleMode | null => matchRule(snap.rules.rules, host)?.mode ?? null;
   // 待批文件里命中的只读 / 不允许（待批的 default 是放宽，不算）。
   const pendingTight = (host: string): RuleMode | null => {
-    const p = pending?.rules == null ? null : matchRule(pending.rules.rules, host)?.mode ?? null;
+    const p = held === null ? null : matchRule(held.rules, host)?.mode ?? null;
     return p !== null && STRICTNESS[p] > 0 ? p : null;
   };
 
@@ -721,9 +725,13 @@ export function createRulesResolver(file: string, store: ApprovalStore, io: Rule
   // 组有没有主机落在 deny 规则下。已批准和待批文件各看一遍（和 effective 一样取更严：任一边判 deny 就算）。
   const groupHasDeny = (name: string): boolean => {
     if (name === DEFAULT_GROUP_NAME) return false;
-    const hosts = snap.rules.groups.find((g) => g.name === name)?.hosts;
-    if (hosts === undefined) return false;
-    return viewHasDeny(snap.rules.rules, hosts) || (pending?.rules != null && viewHasDeny(pending.rules.rules, hosts));
+    try {
+      const hosts = snap.rules.groups.find((g) => g.name === name)?.hosts;
+      if (hosts === undefined) return false;
+      return viewHasDeny(snap.rules.rules, hosts) || (held !== null && viewHasDeny(held.rules, hosts));
+    } catch {
+      return true;   // 失败关闭：拿不准就当有 deny
+    }
   };
 
   const pendingView = (): PendingRules | null => pending === null ? null
@@ -769,6 +777,7 @@ export function createRulesResolver(file: string, store: ApprovalStore, io: Rule
       snap = snapshotOf(store.get().rules);
       approvals = 'ok';   // 批准记录刚写成功，现在读得了
       pending = null;
+      held = null;
       error = null;
       approvalsChanged = store.externallyChanged();
       return true;

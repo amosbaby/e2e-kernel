@@ -136,8 +136,10 @@ function writesSection(r: RunResult): string {
   let out = '<section id="writes"><h2>这次动了什么</h2>';
   if (allowed.length + blocked.length + unattributed.length === 0) return `${out}<p>无</p></section>`;
   out += summaryTable(r);
-  if (allowed.length > 0) out += `<h3>放行的写</h3><ul>${allowed.map(writeItem).join('')}</ul>`;
-  if (blocked.length > 0) out += `<h3>被拦下的写</h3><ul>${blocked.map(writeItem).join('')}</ul>`;
+  const cut = r.writes.truncated;   // 老报告没有这个字段
+  const cutNote = (shown: number, n: number | undefined): string => (typeof n === 'number' && n > 0 ? `<p>只列最近 ${own(shown)} 条，另有 ${own(n)} 条没有列出（汇总表按全量算）</p>` : '');
+  if (allowed.length > 0) out += `<h3>放行的写</h3>${cutNote(allowed.length, cut?.allowed)}<ul>${allowed.map(writeItem).join('')}</ul>`;
+  if (blocked.length > 0) out += `<h3>被拦下的写</h3>${cutNote(blocked.length, cut?.blocked)}<ul>${blocked.map(writeItem).join('')}</ul>`;
   if (unattributed.length > 0) {
     out += '<h3>未归属的写</h3><p>发生在本会话期间、无法确定来自哪个页面，可能属于同时进行的其他会话或人手开的标签页。</p>'
       + `<ul>${unattributed.map(writeItem).join('')}</ul>`;

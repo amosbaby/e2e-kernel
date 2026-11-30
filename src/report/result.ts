@@ -72,8 +72,8 @@ export interface RunResult {
   deniedNavigations: number;
   tallies: Tallies; consistency: 'ok' | 'conflict'; conflicts: ConflictReason[];
   actions: ActionRecord[];
-  writes: { allowed: WriteRecord[]; blocked: WriteRecord[]; unattributed: WriteRecord[]; summary: WriteSummaryRow[]; blockedSummary: BlockedSummaryRow[] };
-  approvals: never[];                 // M2 才有内容
+  writes: { allowed: WriteRecord[]; blocked: WriteRecord[]; unattributed: WriteRecord[]; summary: WriteSummaryRow[]; blockedSummary: BlockedSummaryRow[]; truncated?: { allowed: number; blocked: number } };   // allowed / blocked 各只留最近 MAX_REPORT_WRITES 条，truncated 是被省掉的条数；summary 和 blockedSummary 仍按全量算
+  approvals: never[];                 // 一直是 []，只为 schema 不变而留：用到的批准写在 start.deny、declarations 和 writes.blocked[*].reason 里（design 5.7）
   coverage: { serviceWorkers: 'blocked'; webSockets: number; notes: string[] };
   blocked: 'login' | null;            // 会话最后一次登录墙检查的结果（R8：仍只有这两个值）；跳到不允许的域名被拦、冻结的事实记在 start.deny、start.borrowDeny、writes.blocked 和 frozen.denied
   next: string | null;
@@ -190,7 +190,13 @@ export function summarizeBlocked(writes: readonly WriteRecord[], unattributed: r
   return [...rows.values()].sort((a, b) => by(a.host, b.host) || by(a.method, b.method) || by(a.reason, b.reason) || Number(a.unattributed) - Number(b.unattributed));
 }
 
+// 报告里放行的写和被拦的写各只列最近这么多条（长会话里每个写请求一条，不设上限报告会无限长）；汇总行不受影响。
+export const MAX_REPORT_WRITES = 500;
+const capWrites = (list: WriteRecord[]): WriteRecord[] => (list.length > MAX_REPORT_WRITES ? list.slice(list.length - MAX_REPORT_WRITES) : list);
+
 export function buildResult(input: RunInput): RunResult {
+  const allowedAll = input.writes.filter((w) => w.decision === 'allowed');
+  const blockedAll = input.writes.filter((w) => w.decision === 'blocked');
   const tallies = tally(input.actions);
   const superseded = resolveSuperseded(input.actions, input.superseded);
   const conflicts = conflictsOf(input, superseded);
@@ -224,11 +230,12 @@ export function buildResult(input: RunInput): RunResult {
     conflicts,
     actions: [...input.actions],
     writes: {
-      allowed: input.writes.filter((w) => w.decision === 'allowed'),
-      blocked: input.writes.filter((w) => w.decision === 'blocked'),
+      allowed: capWrites(allowedAll),
+      blocked: capWrites(blockedAll),
       unattributed: [...input.unattributedWrites],
       summary: summarizeWrites(input.writes),
       blockedSummary: summarizeBlocked(input.writes, input.unattributedWrites),
+      truncated: { allowed: Math.max(0, allowedAll.length - MAX_REPORT_WRITES), blocked: Math.max(0, blockedAll.length - MAX_REPORT_WRITES) },
     },
     approvals: [],
     coverage: { serviceWorkers: 'blocked', webSockets: input.webSockets, notes: coverageNotes(input) },

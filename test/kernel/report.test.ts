@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { Capabilities } from '../../src/driver/types.ts';
 import type { ActionRecord, ModeChange, WriteRecord } from '../../src/kernel/recorder.ts';
 import { renderReport } from '../../src/report/html.ts';
-import { buildResult } from '../../src/report/result.ts';
+import { MAX_REPORT_WRITES, buildResult } from '../../src/report/result.ts';
 import type { RunInput } from '../../src/report/result.ts';
 import { RUN_DIR_RE, pruneRuns, runDirName, writeRun } from '../../src/report/store.ts';
 import type { Op } from '../../src/shared/ops.ts';
@@ -1059,4 +1059,23 @@ test('result.json carries the browser, and a result without it (old kernel) is u
   const withB = buildResult(input({ driver: { ...driverWith(), browser: { provider: 'ego-lite', label: 'ego lite', honorsNoStartupWindow: false } } }));
   assert.equal(withB.driver.browser?.provider, 'ego-lite');
   assert.equal('browser' in buildResult(input()).driver, false);
+});
+
+test('the report lists only the latest MAX_REPORT_WRITES allowed and blocked writes, says how many were cut, and the summaries still count all', () => {
+  const n = MAX_REPORT_WRITES + 7;
+  const allowed = Array.from({ length: n }, (_, i) => write('POST', `http://api.example.com/a${i}`, 200));
+  const blocked = Array.from({ length: n + 1 }, (_, i) => ({ ...write('PUT', `http://api.example.com/b${i}`, null), decision: 'blocked' as const }));
+  const r = buildResult(input({ writes: [...allowed, ...blocked] }));
+  assert.equal(r.writes.allowed.length, MAX_REPORT_WRITES);
+  assert.equal(r.writes.blocked.length, MAX_REPORT_WRITES);
+  assert.deepEqual(r.writes.truncated, { allowed: 7, blocked: 8 });
+  assert.ok(r.writes.allowed[0]?.url.endsWith('/a7') && r.writes.allowed.at(-1)?.url.endsWith(`/a${n - 1}`));   // 留最近的
+  assert.equal(r.writes.summary.reduce((a, e) => a + e.allowed, 0), n);
+  assert.equal(r.writes.summary.reduce((a, e) => a + e.blocked, 0), n + 1);
+  const html = renderReport(r);
+  assert.match(html, /另有 7 条没有列出/);
+  assert.match(html, /另有 8 条没有列出/);
+  const small = buildResult(input({ writes: [write('POST', 'http://api.example.com/x', 200)] }));
+  assert.deepEqual(small.writes.truncated, { allowed: 0, blocked: 0 });
+  assert.ok(!renderReport(small).includes('没有列出'));
 });

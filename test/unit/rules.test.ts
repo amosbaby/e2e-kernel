@@ -200,6 +200,55 @@ test('resolver: relaxing an approved readonly rule waits for approval, tightenin
   assert.equal(m.state().count, 1); assert.equal(m.state().pending?.tooLong, false);
 });
 
+test('resolver: an unapproved tightening stays in force when the file is later broken or deleted, until approved, reverted or replaced', () => {
+  const deny = JSON.stringify({ version: 1, rules: [{ match: 'app.example.com', mode: 'deny' }, { match: 'ro.example.com', mode: 'readonly' }], groups: [{ name: 'g', hosts: ['app.example.com'] }] });
+  const { f, io } = fakeIo(null);
+  const m = resolverOf(io);
+  f.text = deny; m.refresh();
+  assert.equal(m.resolve('app.example.com'), 'denied');
+  f.text = '{ not json'; m.refresh();
+  assert.notEqual(m.state().error, null);
+  assert.equal(m.resolve('app.example.com'), 'denied');      // 文件坏了：待批的收紧仍算
+  assert.equal(m.resolve('ro.example.com'), 'readonly');
+  f.text = null; m.refresh();
+  assert.equal(m.resolve('app.example.com'), 'denied');      // 文件删了：同样
+  f.text = JSON.stringify({ version: 1, rules: [{ match: 'ro.example.com', mode: 'default' }] }); m.refresh();
+  assert.equal(m.resolve('app.example.com'), 'default');     // 换成另一份读得懂的规则：以新的为准
+  assert.equal(m.resolve('ro.example.com'), 'default');
+  f.text = deny; m.refresh();
+  f.text = '{ not json'; m.refresh();
+});
+
+test('resolver: approving or reverting to the approved file drops the held tightening', () => {
+  const ro = JSON.stringify({ version: 1, rules: [{ match: 'app.example.com', mode: 'readonly' }] });
+  const { f, io } = fakeIo(null);
+  const m = resolverOf(io);
+  f.text = ro; m.refresh();
+  approveNow(m);
+  f.text = '{ not json'; m.refresh();
+  assert.equal(m.resolve('app.example.com'), 'readonly');    // 已批准的规则本来就是只读
+  const deny = JSON.stringify({ version: 1, rules: [{ match: 'app.example.com', mode: 'deny' }] });
+  f.text = deny; m.refresh();
+  assert.equal(m.resolve('app.example.com'), 'denied');
+  f.text = ro; m.refresh();                                  // 改回和已批准的一致：放弃了待批的收紧
+  assert.equal(m.resolve('app.example.com'), 'readonly');
+  f.text = '{ not json'; m.refresh();
+  assert.equal(m.resolve('app.example.com'), 'readonly');
+});
+
+test('resolver: groupHasDeny sees a deny held from a file that was broken afterwards, and fails closed on an internal error', () => {
+  const deny = JSON.stringify({ version: 1, rules: [{ match: 'app.example.com', mode: 'deny' }], groups: [{ name: 'g', hosts: ['app.example.com'] }] });
+  const { f, io } = fakeIo(null);
+  const m = resolverOf(io);
+  f.text = JSON.stringify({ version: 1, rules: [], groups: [{ name: 'g', hosts: ['app.example.com'] }] });
+  m.refresh(); approveNow(m);
+  assert.equal(m.groupHasDeny('g'), false);
+  f.text = deny; m.refresh();
+  assert.equal(m.groupHasDeny('g'), true);
+  f.text = '{ not json'; m.refresh();
+  assert.equal(m.groupHasDeny('g'), true);
+});
+
 test('resolver: approvePending with an old or wrong hash is refused and approves nothing', () => {
   const { f, io } = fakeIo(good);
   const m = resolverOf(io);

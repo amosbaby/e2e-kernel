@@ -263,7 +263,7 @@ function serve(o: KernelOptions, server: Server, log: KernelLog, pidFile: string
   const version = kernelVersion();
   const stopDeadlineMs = o.stopDeadlineMs ?? DEFAULT_STOP_DEADLINE_MS;
   const instances = new Set<Instance>();
-  // 唯一组装 SessionDeps 的地方：M2 换掉 modes 和 policy 就接上了。
+  // 唯一组装 SessionDeps 的地方。
   const store = ApprovalStore.open(home.approvalsFile, (line) => { log.write(line); });
   const modes = createRulesResolver(home.rulesFile, store);
   const sessions = new SessionManager({
