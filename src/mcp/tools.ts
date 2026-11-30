@@ -61,7 +61,10 @@ export const TOOLS: readonly ToolDef[] = Object.freeze([
   },
   {
     name: 'step',
-    description: '在会话里依次执行一批操作（ops），失败默认拦住后面的操作。exit：0 正常，10 有断言不符，11 有动作失败，20 撞到登录墙，21 等人批准（原样重试）。',
+    description: '在会话里依次执行一批操作（ops），失败默认拦住后面的操作。exit：0 正常，10 有断言不符，11 有动作失败，20 撞到登录墙，21 等人批准（原样重试）。'
+      + ' ops 每项是 {op, …}，多一个键就拒绝。op 和字段（? 为可选）：snapshot{depth?} text{target?,max?} screenshot{fullPage?,label?,target?,format?,mask?} console network click{target} hover{target} fill{target,value} press{key,target?} scroll{target?,dx?,dy?} goto{url} viewport{width,height}'
+      + ' wait{for,timeoutMs?}，for 是 {text} 或 {target,state:visible|hidden} 或 {urlContains} 或 {ms} 或 {idle} 之一；assert{kind,target,property,cmp,expected}，kind 是 text|count|css|url|visible，cmp 是 eq|ne|contains|gt|gte|lt|lte（contains 只用于 text 和 url），url 不带 target，css 才要 property；eval{js}。'
+      + ' target 用 snapshot 里的引用（如 e7）或选择器。例：{"op":"assert","kind":"text","target":"#status","cmp":"contains","expected":"Added"}',
     inputSchema: {
       type: 'object',
       properties: {

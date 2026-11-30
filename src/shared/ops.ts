@@ -67,7 +67,7 @@ const KEYS_BY_OP: Record<OpName, readonly string[]> = {
   assert: ['op', 'kind', 'target', 'property', 'cmp', 'expected'],
   eval: ['op', 'js'],
 };
-const OP_NAMES = Object.keys(KEYS_BY_OP) as OpName[];
+export const OP_NAMES = Object.keys(KEYS_BY_OP) as OpName[];
 const ALL_OP_KEYS = [...new Set(Object.values(KEYS_BY_OP).flat())];
 
 const IDLE_MIN_SLACK_MS = 500;

@@ -248,7 +248,7 @@ claude mcp add e2k -- node <repo>/bin/e2k.js mcp
 
 For Codex CLI, set the command of an MCP server in Codex's MCP server configuration to `node <repo>/bin/e2k.js mcp` (a stdio server, no further arguments).
 
-Acceptance with the two real agents is a manual step: a person starts the kernel, has Claude Code and Codex CLI each run `open`, `step` and `close` (and `save_case` and `run`) through the server, and clicks the dialogs. The automated tests drive the shell over its standard input and output with scripted clients only.
+Acceptance with a real agent: `node scripts/mcp-acceptance.mjs` (after `npm run build`; it uses the `claude` CLI and your account, so it costs one real agent conversation) starts a throwaway kernel and a local page, has Claude Code run `open`, `step`, `close`, `save_case` and `run` through `e2k mcp` using only the MCP tools, and then checks the records on disk, the page's requests and a replay of the saved case itself. It needs no dialog (default mode, local host). The first run found that an MCP-only agent could not know how to write `ops`, so the `step` tool description now lists every op and its fields. Codex CLI is not covered: it is not installed here, so it stays a manual step (configure it as above). The automated tests drive the shell over its standard input and output with scripted clients only.
 
 ## Safety
 

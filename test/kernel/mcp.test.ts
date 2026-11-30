@@ -7,6 +7,7 @@ import { PassThrough } from 'node:stream';
 import { main } from '../../src/cli/main.ts';
 import type { Io } from '../../src/cli/main.ts';
 import { callTool, startMcp, TOOLS } from '../../src/mcp/tools.ts';
+import { OP_NAMES, validateOps } from '../../src/shared/ops.ts';
 import type { ToolDeps } from '../../src/mcp/tools.ts';
 import { noFocus } from '../../src/kernel/focus.ts';
 import { startKernel } from '../../src/kernel/server.ts';
@@ -89,7 +90,7 @@ describe('tools/list', () => {
       assert.equal(s.additionalProperties, false, t.name);
       assert.ok(Array.isArray(s.required) && typeof s.properties === 'object', t.name);
       assert.ok(s.required.every((r) => r in s.properties), t.name);
-      assert.ok(t.description.length > 0 && t.description.length < 400, t.name);
+      assert.ok(t.description.length > 0 && t.description.length < (t.name === 'step' ? 1200 : 400), t.name);
     }
     const byName = Object.fromEntries(TOOLS.map((t) => [t.name, t.inputSchema as { properties: Record<string, { type?: string; items?: unknown }>; required: string[] }]));
     assert.deepEqual(byName.step!.properties.ops, { type: 'array', items: { type: 'object' } });
@@ -223,6 +224,15 @@ describe('bad tool calls', () => {
       assert.deepEqual([r.body.exit, r.isError, r.body.error?.code], [2, true, 'usage'], name);
       assert.ok(!r.text.includes(secret));
     }
+  });
+
+  // 只有 MCP 的 agent 看不到 agent-guide：step 的描述就是它知道 ops 怎么写的唯一来源（真 agent 验收时因为缺这个卡住过）。
+  test('the step tool description names every op and its example is a valid op', () => {
+    const d = TOOLS.find((t) => t.name === 'step')!.description;
+    for (const name of OP_NAMES) assert.ok(d.includes(name), `step 的描述里没有 ${name}`);
+    const example = /例：(\{.*\})/.exec(d)?.[1];
+    assert.ok(example !== undefined, '描述里要有一个例子');
+    assert.doesNotThrow(() => validateOps([JSON.parse(example)]));
   });
 
   test('extra argument keys are usage errors for every tool, and the key is not echoed', async () => {
