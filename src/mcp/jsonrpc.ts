@@ -2,6 +2,7 @@
 // 方法的含义由 handle 决定。不回显输入：错误对象只有 code 和按 code 固定的文案。
 
 export const MAX_LINE_BYTES = 2 * 1024 * 1024;
+export const MAX_INFLIGHT = 64;   // 同时在途的请求上限：再多的直接回 busy，不排队，免得一个坏客户端把内存撑满
 
 const MESSAGES: Record<number, string> = {
   [-32700]: 'Parse error',
@@ -35,9 +36,11 @@ export function serveJsonRpc(
   input: NodeJS.ReadableStream,
   write: (line: string) => void,
   handle: (method: string, params: unknown) => Promise<unknown>,
-  o: { maxLineBytes?: number } = {},
+  o: { maxLineBytes?: number; maxInflight?: number } = {},
 ): Promise<void> {
   const max = o.maxLineBytes ?? MAX_LINE_BYTES;
+  const maxInflight = o.maxInflight ?? MAX_INFLIGHT;
+  const utf8 = new TextDecoder('utf-8', { fatal: true });
   const inflight = new Set<Promise<void>>();
 
   // 一条回应写一整行；写失败（对端关了）不影响继续服务。
@@ -83,6 +86,14 @@ export function serveJsonRpc(
   // 序列化结果失败（比如 BigInt）也走 -32603：dispatch 里 JSON.stringify 抛错落进上面的 catch。
   const start = (text: string): void => {
     if (text.trim() === '') return;
+    if (inflight.size >= maxInflight) {
+      // 满了：能读出 id 的请求回 busy（-32000），通知和读不出的丢掉。
+      try {
+        const m = JSON.parse(text) as Record<string, unknown>;
+        if (typeof m === 'object' && m !== null && !Array.isArray(m) && isId(m.id)) emit(errorLine(m.id, -32000, 'Server busy'));
+      } catch { /* 读不出就丢 */ }
+      return;
+    }
     const p: Promise<void> = dispatch(text).catch(() => { emit(errorLine(null, -32603)); }).finally(() => { inflight.delete(p); });
     inflight.add(p);
   };
@@ -92,7 +103,17 @@ export function serveJsonRpc(
     let pendingLen = 0;
     let skipping = false;   // 正在丢弃一条超长的行（已经回过错）
 
-    const line = (parts: Buffer[]): void => { start(Buffer.concat(parts).toString('utf8')); };
+    // 不是合法 UTF-8 的行不替换成 U+FFFD 继续处理，直接回 -32700。
+    const line = (parts: Buffer[]): void => {
+      let text: string;
+      try {
+        text = utf8.decode(Buffer.concat(parts));
+      } catch {
+        emit(errorLine(null, -32700));
+        return;
+      }
+      start(text);
+    };
     const tooLong = (): void => { emit(errorLine(null, -32600)); };
 
     const onData = (chunk: Buffer | string): void => {

@@ -355,6 +355,22 @@ describe('runCase with a scripted kernel', () => {
     }
   });
 
+  test('a failing close does not change the exit code of a run that already failed (11) or hit a login wall (20), but fills in the error', async () => {
+    for (const [step, exit] of [[() => stepOk(1, { exit: 11, tallies: { ok: 0, match: 0, mismatch: 0, failed: 1, notRun: 0 } }), 11], [() => stepOk(1, { exit: 20 }), 20]] as const) {
+      const s = scripted({ step, close: () => { throw new E2kError('internal', 'close failed'); } });
+      const r = await runCase(s.send, caseOf(), { clock: fakeClock() });
+      assert.deepEqual([r.exit, r.error?.code], [exit, 'internal']);
+    }
+    const ok = scripted({ close: () => { throw new E2kError('internal', 'close failed'); } });
+    assert.equal((await runCase(ok.send, caseOf(), { clock: fakeClock() })).exit, 1);   // 其余都好：close 的错码照旧作为退出码
+  });
+
+  test('the error because counts the failing batch itself as not confirmed', async () => {
+    const s = scripted({ step: (n, p) => { if (n === 2) throw new E2kError('internal', 'boom'); return stepOk((p.ops as unknown[]).length); } });
+    await runCase(s.send, caseOf({ steps: clicks(120) }), { clock: fakeClock() });
+    assert.match((s.of('close')[0]!.params.verdict as { because: string }).because, /这一批和之后共 70 步没有确认执行/);
+  });
+
   test('a wait-login error from a step is a login wall, not an error: undetermined because 撞到登录墙, exit 20', async () => {
     const s = scripted({ step: () => { throw new E2kError('wait-login', 'x'); } });
     const r = await runCase(s.send, caseOf(), { clock: fakeClock() });

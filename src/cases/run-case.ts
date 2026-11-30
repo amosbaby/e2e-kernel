@@ -213,7 +213,7 @@ export async function runCase(send: (method: Method, params: unknown) => Promise
   if (stop?.kind === 'identity') {
     because = '身份探针不符';
   } else if (stop?.kind === 'error') {
-    because = `重放在第 ${stop.batch} 批出错（${stop.error.code}），之后的 ${unsent} 步没有执行`;
+    because = `重放在第 ${stop.batch} 批出错（${stop.error.code}），这一批和之后共 ${unsent} 步没有确认执行`;
   } else if (stop?.kind === 'login') {
     because = stop.batch === 0 ? '撞到登录墙：打开时就是登录页，一步都没有执行' : `撞到登录墙：第 ${stop.batch} 批 step 返回登录墙，之后的 ${unsent} 步没有执行`;
   } else if (thrown !== undefined) {
@@ -264,7 +264,7 @@ export async function runCase(send: (method: Method, params: unknown) => Promise
   }
   if (closeError !== null && error === null) {
     error = toRunError(closeError);
-    exit = exitCodeFor(closeError.code);
+    if (exit === 0) exit = exitCodeFor(closeError.code);   // close 失败只在其余都好时才改退出码，不盖住 20 / 11 / 10
   }
   // 结论是 pass 时内核发现记录自相矛盾（不该发生）：不能当通过。
   if (exit === 0 && closed !== null && closed.exit === 10) exit = 10;

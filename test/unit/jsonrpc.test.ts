@@ -16,7 +16,7 @@ const echo: Handle = async (method, params) => {
 };
 
 // 把 chunks 依次写进输入，写完关掉；返回收到的每一行解析后的对象。
-async function run(chunks: (string | Buffer)[], handle: Handle = echo, o: { maxLineBytes?: number } = {}): Promise<{ lines: string[]; msgs: Record<string, unknown>[] }> {
+async function run(chunks: (string | Buffer)[], handle: Handle = echo, o: { maxLineBytes?: number; maxInflight?: number } = {}): Promise<{ lines: string[]; msgs: Record<string, unknown>[] }> {
   const input = new PassThrough();
   const lines: string[] = [];
   const done = serveJsonRpc(input, (l) => { lines.push(l); }, handle, o);
@@ -35,6 +35,29 @@ describe('serveJsonRpc', () => {
     assert.ok(lines.every((l) => !l.includes('\n')));
     assert.deepEqual(msgs[0], { jsonrpc: '2.0', id: 1, result: { params: { a: 1 } } });
     assert.deepEqual(msgs[1], { jsonrpc: '2.0', id: 'x', result: {} });
+  });
+
+  test('a line that is not valid UTF-8 gets -32700 instead of being decoded with replacement characters; the next line still works', async () => {
+    const bad = Buffer.concat([Buffer.from('{"jsonrpc":"2.0","id":1,"method":"echo","params":"'), Buffer.from([0xff, 0xfe]), Buffer.from('"}\n')]);
+    const { msgs } = await run([bad, req({ id: 2, method: 'echo' })]);
+    assert.deepEqual(msgs[0], { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+    assert.deepEqual(msgs[1], { jsonrpc: '2.0', id: 2, result: { params: null } });
+  });
+
+  test('requests beyond the in-flight cap get a busy error with their id; notifications over the cap are dropped', async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => { release = r; });
+    const handle: Handle = async (m) => { if (m === 'hold') await gate; return { m }; };
+    const input = new PassThrough();
+    const lines: string[] = [];
+    const done = serveJsonRpc(input, (l) => { lines.push(l); }, handle, { maxInflight: 2 });
+    input.write(req({ id: 1, method: 'hold' }) + req({ id: 2, method: 'hold' }) + req({ id: 3, method: 'hold' }) + req({ method: 'notifications/x' }));
+    await new Promise((r) => { setTimeout(r, 20); });
+    assert.deepEqual(lines.map((l) => JSON.parse(l)), [{ jsonrpc: '2.0', id: 3, error: { code: -32000, message: 'Server busy' } }]);
+    release();
+    input.end();
+    await done;
+    assert.equal(lines.length, 3);
   });
 
   test('a message without an id whose method is not notifications/* is dropped: the handler is not called and nothing is answered', async () => {

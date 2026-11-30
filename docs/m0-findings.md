@@ -338,3 +338,17 @@ M2a 的实测（Playwright 1.65.1，`test/browser/playwright-driver.test.ts` 里
 | 停止时 cookie 落盘 | **会丢**：它不理 `Browser.close`，管道一断就退出，最近 30 秒内写的 cookie 没落盘（同一个 profile 再启动读不到；写完等 35 秒再停就在）。试过：停止前等 2–6 秒、`SIGTERM`、`Storage.getCookies`、关别的页，都没用；**关掉写过 cookie 的那个页，再等 0.3 秒**就落盘（每种做法各 1–3 次）。驱动在 provider 的 `flushOnPageClose` 为真时，停止前先关掉还开着的页再等 0.5 秒 |
 
 整份驱动测试（`test/browser/playwright-driver.test.ts` 的副本，只把浏览器换成 ego lite 预置）：128 条里 126 条通过。失败的两条：`selfCheck reports the bundled chromium`（这条测试本身断言缺省的 Playwright Chromium，不是不兼容）和上面的 cookie 落盘（修复后单独重跑通过，**修复之后整份没有再重跑**）。另外在真内核上用 `e2k start --browser ego-lite` 走了 `open`、`step`（含 `assert` 和截图）、`close`：报告里写着浏览器和版本，profile 的 `.browser.json` 绑定已写入。脚本不进仓库（它们依赖本机装了这个浏览器）。
+
+## 12. 弹窗首个导航的归属（M4 spike，2026-11-30）
+
+问题：授权过 `deny` 主机的会话里，`target=_blank` 或 `window.open` 打开的弹窗，它的第一个导航请求在驱动里认不出属于哪个会话，所以一律按未归属拦下（`docs/reference.md` Known gaps）。
+
+用本机页面、无头 Chromium、Playwright 的 `context.route` 实测：
+
+| 观察 | 结果 |
+|---|---|
+| 弹窗首个导航请求到达 route handler 时，`request.frame()` | **抛错**（"Frame for this navigation request is not available"），拿不到所属的页面 |
+| Playwright 的 `page` 事件 | 比这个请求晚约 120 毫秒；`page.opener()` 在 `page` 事件之后才有 |
+| 浏览器级 CDP 的 `Target.targetCreated`（带 `openerId`） | **先于** route handler 约 2–4 毫秒，6 次里 6 次如此（再加最初一次共 7 次） |
+
+结论：靠 Playwright 的接口认不出；用浏览器级的 `Target.targetCreated.openerId` 可以在请求到达前知道「刚开了一个由 X 页打开的目标」，再把紧接着的、拿不到 frame 的导航请求归给 X 所属的会话。但这是靠事件先后和时间窗口的启发式：两个会话同时开弹窗时分不清（只能失败关闭），而且先后顺序没有任何文档保证。`deny` 是安全边界，不适合建在没有保证的顺序上，所以**没有实现**，Known gap 保持。要做的话，前提是接受「同时有多个未归属弹窗时仍然拦」。限制：只测了无头，没测有头。
