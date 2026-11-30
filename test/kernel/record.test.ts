@@ -247,3 +247,117 @@ test('an open that fails after recording started leaves no run dir behind and do
   const ok = await openRecorded(sm, { name: 'fine' });
   assert.equal(ok.record?.trace, 'trace.zip');
 });
+
+// ---- 录制期间页面离开默认模式：停录、保留已录的、写明原因 ----
+
+const RO_URL = 'http://ro.example.com/page';
+const DENY_URL = 'http://deny.example.com/page';
+
+// 可变的规则解析器：ro 里的主机只读，deny 里的主机不允许，其余默认。
+function modesOf(ro: string[] = ['ro.example.com'], deny: string[] = ['deny.example.com']) {
+  const st = { ro: new Set(ro), deny: new Set(deny) };
+  const resolver: ModeResolver = { ...defaultOnlyResolver, resolve: (h) => (st.deny.has(h) ? 'denied' : st.ro.has(h) ? 'readonly' : 'default') };
+  return { st, resolver };
+}
+
+const nav = (pageId: string, url: string, from = URL_HOME) => ({ pageId, method: 'GET', url, isNavigation: true, topFrame: true, topUrl: from });
+const callsOf = (fake: FakeDriver, method: string): number => fake.calls.filter((c) => c.method === method).length;
+
+async function openWithModes(answer: Answer = '视频和 trace', extra: Record<string, unknown> = {}) {
+  const m = modesOf();
+  const env = setup(answer, { modes: m.resolver });
+  const opened = await openRecorded(env.sm, extra);
+  return { ...env, ...m, opened, pageId: env.fake.openPages().at(-1)! };
+}
+
+test('a navigation to a read-only host stops the recording before it is let through: video then trace, what was recorded is kept, the reason and time are in the record, and the instance is free again', async () => {
+  const { sm, fake, opened, pageId } = await openWithModes();
+  const decision = await fake.emitRequest(nav(pageId, RO_URL));
+  assert.equal(decision.action, 'continue', 'the navigation itself is allowed');
+  assert.equal(callsOf(fake, 'stopVideo'), 1, 'the video was stopped before the navigation was let go');
+  assert.deepEqual(instanceOf(fake).traceCalls, ['start', 'stop']);
+  const other = await sm.open({ url: URL_HOME, name: 'other' });   // 独占放掉了：同一个 profile 上能开别的会话（会话还没 close）
+  await sm.close({ session: other.session });
+  const step = await sm.step({ session: opened.session, ops: [{ op: 'snapshot' }] });
+  assert.equal(step.exit, 0, 'the session carries on');
+  const closed = await sm.close({ session: opened.session });
+  assert.equal(callsOf(fake, 'stopVideo'), 1, 'closing does not stop it a second time');
+  assert.deepEqual(instanceOf(fake).traceCalls, ['start', 'stop']);
+  const rec = resultOf(closed.runDir).start.record!;
+  assert.equal(rec.video, 'video.webm');
+  assert.equal(rec.trace, 'trace.zip');
+  assert.equal(existsSync(join(closed.runDir, 'video.webm')) && existsSync(join(closed.runDir, 'trace.zip')), true);
+  assert.deepEqual([rec.stopped?.reason, rec.stopped?.host], ['left-default-mode', 'ro.example.com']);
+  assert.match(rec.stopped?.at ?? '', /^\d{4}-\d\d-\d\dT/);
+  assert.match(rec.warnings.join('|'), /页面导航到了非默认模式的主机 ro\.example\.com，已停止录制/);
+  assert.deepEqual(closed.record, rec);
+  const html = readFileSync(join(closed.runDir, 'report.html'), 'utf8');
+  assert.match(html, /id="record-stopped"[^>]*>录制在 \S+ 停止：页面导航到了非默认模式的主机 ro\.example\.com/);
+  assert.match(html, /<video controls/);
+});
+
+test('a navigation to a "deny" host is aborted, nothing of it is recorded, so the recording goes on and stops only at close', async () => {
+  const { sm, fake, opened, pageId } = await openWithModes();
+  const decision = await fake.emitRequest(nav(pageId, DENY_URL));
+  assert.equal(decision.action, 'abort', 'the kernel blocks it');
+  assert.equal(callsOf(fake, 'stopVideo'), 0);
+  assert.deepEqual(instanceOf(fake).traceCalls, ['start']);
+  const closed = await sm.close({ session: opened.session });
+  assert.equal(resultOf(closed.runDir).start.record?.stopped, undefined);
+  assert.deepEqual(closed.record, { level: 'trace', video: 'video.webm', trace: 'trace.zip', warnings: [] });
+});
+
+test('a request to a read-only host that is not a navigation (a script on the default page calling an API) does not stop the recording', async () => {
+  const { sm, fake, opened, pageId } = await openWithModes();
+  await fake.emitRequest({ pageId, method: 'GET', url: 'http://ro.example.com/api', topUrl: URL_HOME });
+  assert.equal(callsOf(fake, 'stopVideo'), 0);
+  const closed = await sm.close({ session: opened.session });
+  assert.equal(closed.record?.stopped, undefined);
+});
+
+test('a popup of the session that sits on a read-only host stops the recording, with the opener on a default host', async () => {
+  const { sm, fake, opened, pageId } = await openWithModes();
+  const popup = fake.emitPopup(pageId, RO_URL);
+  assert.equal((await fake.emitRequest({ pageId: popup.id, method: 'GET', url: RO_URL, isNavigation: true, topFrame: true, topUrl: RO_URL })).action, 'continue');
+  assert.equal(callsOf(fake, 'stopVideo'), 1);
+  const closed = await sm.close({ session: opened.session });
+  assert.equal(closed.record?.stopped?.host, 'ro.example.com');
+});
+
+test('a popup whose first navigation cannot be attributed stops a trace recording (the instance is the session\'s alone), but not a video-only one (a popup is not in the video)', async () => {
+  const trace = await openWithModes('视频和 trace');
+  assert.equal((await trace.fake.emitRequest({ pageId: null, method: 'GET', url: RO_URL, isNavigation: true, topFrame: true, topUrl: null })).action, 'continue');
+  assert.equal(callsOf(trace.fake, 'stopVideo'), 1);
+  assert.equal((await trace.sm.close({ session: trace.opened.session })).record?.stopped?.host, 'ro.example.com');
+  const video = await openWithModes('只录视频');
+  await video.fake.emitRequest({ pageId: null, method: 'GET', url: RO_URL, isNavigation: true, topFrame: true, topUrl: null });
+  assert.equal(callsOf(video.fake, 'stopVideo'), 0);
+});
+
+test('a rule change that turns the page\'s own host read-only stops the recording on the next request from it', async () => {
+  const { sm, fake, st, opened, pageId } = await openWithModes();
+  st.ro.add('localhost');
+  await fake.emitRequest({ pageId, method: 'GET', url: 'http://localhost:5173/app.js', topUrl: URL_HOME });
+  assert.equal(callsOf(fake, 'stopVideo'), 1);
+  assert.match((await sm.close({ session: opened.session })).record?.stopped?.host ?? '', /^localhost$/);
+});
+
+test('trouble while stopping because of a navigation is a warning: the navigation still goes through, the session works, and close writes the report', async () => {
+  const { sm, fake, opened, pageId } = await openWithModes();
+  fake.recordFails.add('video-stop');
+  fake.recordFails.add('trace-stop');
+  assert.equal((await fake.emitRequest(nav(pageId, RO_URL))).action, 'continue');
+  assert.equal((await sm.step({ session: opened.session, ops: [{ op: 'snapshot' }] })).exit, 0);
+  const closed = await sm.close({ session: opened.session });
+  const rec = resultOf(closed.runDir).start.record!;
+  assert.equal(rec.stopped?.host, 'ro.example.com');
+  assert.match(rec.warnings.join('|'), /视频没有正常停下.*trace 没有正常停下/);
+  assert.equal(existsSync(join(closed.runDir, 'report.html')), true);
+});
+
+test('a session that was forced read-only with --readonly keeps recording: it is the session\'s stance, not where the page went', async () => {
+  const { sm, fake, opened, pageId } = await openWithModes('只录视频', { readonly: true });
+  await fake.emitRequest(nav(pageId, 'http://localhost:5173/other'));
+  assert.equal(callsOf(fake, 'stopVideo'), 0);
+  assert.equal((await sm.close({ session: opened.session })).record?.stopped, undefined);
+});

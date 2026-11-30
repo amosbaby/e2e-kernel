@@ -254,7 +254,8 @@ agent 面    CLI（主）      薄 MCP 壳      使用说明（一份短文档�
   - **trace 是 context 级的**，会录进这个实例上所有会话的页，所以 `视频和 trace` 要独占实例（实例上没有别的会话、登录页、在开的调用），录的期间别的 `open`、`login` 都是 busy；占不到 busy 但批准的答复留着。只录视频不占。
   - trace 不带 DOM 快照（快照里有输入框里的值）；`trace.network` 里仍有请求头和响应体，没法关，所以文件按机密对待（0600、在私有的记录目录里、随报告一起被清理）。视频和 trace 都不脱敏，`mask` 管不到。
   - **录制出错不拖垮会话**：开始和停止各限 30 秒，出错只记 `start.record.warnings`；任何收尾路径都先停录再关页；浏览器没了就保留磁盘上已有的视频，trace 存不了；内核被 SIGKILL 什么都保不住。
-  - 记录：`result.json` 的 `start.record`（`null` 或 `{ level, video, trace, warnings }`，文件名是收尾时真的在的），`report.html` 的「录制」一节内嵌视频、给 trace 的打开方法。`save-case` 不受影响。
+  - **页面离开默认模式就停录**（`haltOnLeaving` / `haltRecordingIfLeft`，在 `onRequest` 里）：放行的请求会把页面带到非默认模式的主机上（顶层导航的目标、请求所在页——含弹窗——的顶层主机、会话的顶层主机和待定主机里任一个不是 default，规则中途改了也算），就先停视频、再停 trace、放掉 trace 的独占，导航最多等 10 秒（`RECORD_HOLD_MS`）才放行；已录的保留，`start.record.stopped` 记 `{ at, reason: 'left-default-mode', host }` 并写一条警告，之后不再重启。被内核拦下的导航（不允许的主机、跨组）没加载那个主机，不停。停录只做一次（`recordStopping`），收尾不重复停。已知缺口：默认页上的脚本调用只读主机的 API 不是导航，不停，trace 的网络记录里会有那个响应；重定向落到只读主机要等地址被读到（下一次 step 末尾或页面的下一个请求）才发现。
+  - 记录：`result.json` 的 `start.record`（`null` 或 `{ level, video, trace, warnings, stopped? }`，文件名是收尾时真的在的），`report.html` 的「录制」一节内嵌视频、给 trace 的打开方法。`save-case` 不受影响。
 - **截图不自动脱敏**：图里的内容没法按文字规则处理，已知敏感的元素由 agent 在 `screenshot` 里用 `mask` 遮住（每个遮罩目标至少要匹配一个元素，否则这次截图失败、不出图）；`mask` 只盖元素的包围盒。
 - 所有落盘和输出先脱敏：`Authorization`、cookie、token 形态的字符串（整个值像 token 的也算，路径除外）、邮箱（含 `%40` 编码的）、表单和 URL 参数解码后再判的值、自由文本里的 `password=…`、`"token":"…"`、`x-api-key: …` 这类头行和行中间的 `password: …`（含单引号、数字值）、实体或转义引号包着的参数值、URL 编码（最多三层）后才露出的秘密、配置里列出的敏感字段名。选择器（agent 给的目标、内核生成的稳定选择器）给 agent 的回应里原样保留，便于重放；写进 `result.json` 和 `report.html` 时同样过这些规则，命中的部分换成 `[REDACTED]`。
 - 报告目录在用户本机，默认不进任何仓库。旧报告按用例或会话名保留最近若干份。

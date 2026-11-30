@@ -212,7 +212,8 @@ export function buildResult(input: RunInput): RunResult {
       ...input.start, borrowed: input.start.borrowed === true, readonly: input.forced,
       deny: input.start.deny === undefined || input.start.deny === null ? null : { ...input.start.deny, allow: input.start.deny.allow.map((a) => ({ ...a })) },
       borrowDeny: input.start.borrowDeny ?? null,
-      record: input.start.record === undefined || input.start.record === null ? null : { ...input.start.record, warnings: [...input.start.record.warnings] },
+      record: input.start.record === undefined || input.start.record === null ? null
+        : { ...input.start.record, warnings: [...input.start.record.warnings], ...(input.start.record.stopped === undefined ? {} : { stopped: { ...input.start.record.stopped } }) },
     },
     driver: { name: input.driver.name, capabilities: { ...input.driver.capabilities }, ...(input.driver.browser === undefined ? {} : { browser: { ...input.driver.browser } }) },
     hosts: input.hosts.map((h) => ({ ...h })),

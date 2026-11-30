@@ -119,6 +119,7 @@ interface Session {
   // open --record：人批准的范围和实际录到的（开始时文件名、收尾时按文件在不在改写）；没录是 null。traceClaimed：本会话独占着实例（trace 是 context 级的），收尾时放掉。
   readonly record: RecordRecord | null;
   traceClaimed: boolean;
+  recordStopping: Promise<void> | null;      // 录制的停止（收尾，或页面离开默认模式）已经开始：只做一次，后来的调用等同一个结果
   readonly forced: boolean;                  // open --readonly：不管规则，整场会话只读
   topHost: string;                           // 主页面已确认的顶层主机（URL.hostname）：模式跟着页面走，只在有「已提交」的证据时更新
   // 已放行、但还没有证据说明提交了的顶层导航目标（下载、204、没人看见的重定向都可能让导航根本没提交）：
@@ -192,6 +193,7 @@ interface InstanceSlot {
 // 录制的两个时限：开始时（ego lite 上 screencast 要 2 到 8 秒）和收尾时（停 trace 要打 zip）。超时只记警告，会话照常继续或收尾。
 const RECORD_START_MS = 30_000;
 const RECORD_STOP_MS = 30_000;
+const RECORD_HOLD_MS = 10_000;   // 页面要去非默认模式的主机时，导航最多等录制停下这么久（停得慢就不等了，录制照常在后台停）
 const RECORD_DEFAULT_SIZE: Viewport = { width: 1280, height: 720 };   // 同驱动的默认视口：open 没给 --viewport 时视频画面的大小
 
 const KNOWN_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
@@ -208,7 +210,7 @@ function keepFile(path: string): boolean {
 }
 
 function copyRecord(r: RecordRecord): RecordRecord {
-  return { level: r.level, video: r.video, trace: r.trace, warnings: [...r.warnings] };
+  return { level: r.level, video: r.video, trace: r.trace, warnings: [...r.warnings], ...(r.stopped === undefined ? {} : { stopped: { ...r.stopped } }) };
 }
 
 function tracingBusy(): E2kError {
@@ -302,6 +304,17 @@ async function loginWall(page: Page, startUrl: string): Promise<LoginWall> {
 
 function hostOf(url: string): string {
   return new URL(url).hostname;
+}
+
+// http(s) 地址的主机；别的（null、about:blank、浏览器的错误页、解析不了的）是 null：它们不是页面「去了哪」的证据。
+function httpHostOrNull(url: string | null): string | null {
+  if (url === null) return null;
+  try {
+    const u = new URL(url);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.hostname : null;
+  } catch {
+    return null;
+  }
 }
 
 function randomHex(): string {
@@ -1433,7 +1446,7 @@ export class SessionManager {
         start: { url: p.url, viewport: p.viewport ?? null, touch: p.touch === true, profile: o.profile, borrowed: o.borrowed },
         group: o.group, crossCount: 0, deniedCount: 0, crossNotices: new Set(), refused: new Map(), frozen: null, declared: [], grant: o.grant, denyAllow: [], denyWriteKeys: new Set(),
         page, pages: new Map([[page.id, page]]), recorder: new Recorder(),
-        record: o.record === null ? null : { level: o.record, video: null, trace: null, warnings: [] }, traceClaimed: o.record === 'trace',
+        record: o.record === null ? null : { level: o.record, video: null, trace: null, warnings: [] }, traceClaimed: o.record === 'trace', recordStopping: null,
         forced: o.forced, topHost: o.host, pendingHosts: new Set(), lastWall: null,
         pagesOpened: 0, identityConfigured: false, identityChecks: 0, identitySkipped: 0, identityMismatch: null,
         url: '', state: 'opening', gone: false, lastActive: 0, timer: undefined, finished: undefined,
@@ -1560,6 +1573,40 @@ export class SessionManager {
     };
   }
 
+  // 录制期间页面离开默认模式：会话的顶层主机、待定主机、这个请求所在页的顶层主机、顶层导航的目标里，有任何一个不是 default
+  // （只读、不允许，含解析不了的主机，失败关闭），就停录。--readonly 强制的只读不算（那是会话的立场，不是页面去了哪）。
+  private leftDefault(s: Session, extra: string[]): string | null {
+    for (const h of [s.topHost, ...s.pendingHosts, ...extra]) {
+      if (h !== '' && this.deps.modes.resolve(h) !== 'default') return h;
+    }
+    return null;
+  }
+
+  // 要停录就开始停（只做一次），返回停的 promise；没在录、没离开默认模式返回 null。停下来之前先把原因和时间记进 record.stopped、写一条警告。
+  private haltRecordingIfLeft(s: Session, extra: string[]): Promise<void> | null {
+    const rec = s.record;
+    if (rec === null) return null;
+    const host = this.leftDefault(s, extra);
+    if (host === null) return null;
+    if (s.recordStopping === null) {
+      const shown = safely(() => redactText(host));
+      rec.stopped = { at: this.deps.now().toISOString(), reason: 'left-default-mode', host: shown };
+      rec.warnings.push(`页面导航到了非默认模式的主机 ${shown}，已停止录制，之前录到的保留`);
+    }
+    return this.stopRecording(s, true);
+  }
+
+  // onRequest 里用：这个放行的请求属于哪个录制的会话。归得到会话的页就是那个会话；归不到的（弹窗的第一个导航之类）只有 trace 独占的实例上才确定是录制会话的页。
+  private haltOnLeaving(req: RequestInfo, inst: Instance): Promise<void> | null {
+    const recording = [...this.sessions.values()].filter((x) => x.record !== null && x.instance === inst);
+    if (recording.length === 0) return null;
+    const owner = req.pageId === null ? undefined : this.sessionOfPage(req.pageId);
+    const targets = owner === undefined ? recording.filter((x) => x.traceClaimed) : recording.filter((x) => x === owner);
+    const extra = [httpHostOrNull(req.topUrl), req.isNavigation && req.topFrame ? httpHostOrNull(req.url) : null].filter((h): h is string => h !== null);
+    const holds = targets.map((x) => this.haltRecordingIfLeft(x, extra)).filter((p): p is Promise<void> => p !== null);
+    return holds.length === 0 ? null : Promise.all(holds).then(() => undefined);
+  }
+
   // 录制（open --record）。开始：视频（只主页面）和 trace（level 为 trace 时）；任何一步出错只记警告，会话照常。
   private async startRecording(s: Session): Promise<void> {
     const rec = s.record;
@@ -1581,9 +1628,13 @@ export class SessionManager {
 
   // 停止：视频先停（页还在时才完整），再停 trace；然后按文件在不在改写记录（空文件、没有文件都当没录成），文件改成只有本人能读。
   // 任何一步出错只记警告；异常收尾（浏览器没了、页被关）时停不了就留下磁盘上已有的部分。最后放掉 trace 的独占。keep 为 false（开会话失败）时只停、不留记录。
-  private async stopRecording(s: Session, keep: boolean): Promise<void> {
-    const rec = s.record;
-    if (rec === null) return;
+  private stopRecording(s: Session, keep: boolean): Promise<void> {
+    if (s.record === null) return Promise.resolve();
+    s.recordStopping ??= this.doStopRecording(s, s.record, keep);   // 只停一次：页面离开默认模式时停过，收尾不再停
+    return s.recordStopping;
+  }
+
+  private async doStopRecording(s: Session, rec: RecordRecord, keep: boolean): Promise<void> {
     try {
       if (rec.video !== null) {
         const path = join(s.runDir, rec.video);
@@ -1717,9 +1768,12 @@ export class SessionManager {
 
   // 请求回调（写策略接在这里）。分三种：会话的页、登录页、其余。
   // 失败关闭：主机名解析不了、模式定不下来、策略抛错，一律中止这个请求，不放行。
-  private onRequest(req: RequestInfo, inst: Instance): Decision {
+  private onRequest(req: RequestInfo, inst: Instance): Decision | Promise<Decision> {
     try {
-      return this.decideRequest(req, inst);
+      const decision = this.decideRequest(req, inst);
+      // 放行的请求会把页面带到非默认模式的主机上：先让录制停下（最多等 RECORD_HOLD_MS），那个主机的内容就不会进视频和 trace。
+      const hold = decision.action === 'continue' ? this.haltOnLeaving(req, inst) : null;
+      return hold === null ? decision : within(hold, RECORD_HOLD_MS).then(() => decision, () => decision);
     } catch (e) {
       this.logFailure(null, '处理请求', e);
       return { action: 'abort' };
@@ -2145,6 +2199,7 @@ export class SessionManager {
     s.pendingHosts.clear();
     s.topHost = host;
     this.recordMode(s);
+    void this.haltRecordingIfLeft(s, []);   // 已提交的地址落在非默认模式的主机上（重定向落地也走这里）：停录，不等
   }
 
   // 用主页面的实际地址确定顶层主机（页面地址是已提交的证据）；不是 http(s) 地址（about:blank、浏览器的错误页）就什么都不动，沿用上一个主机和待定的主机。

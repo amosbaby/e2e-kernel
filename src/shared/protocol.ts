@@ -79,7 +79,9 @@ export interface SessionInfo { session: string; name: string; url: string; idleS
 // video、trace：文件名（相对记录目录）。open 的回应里表示已经开始录；close 之后（result.json 的 start.record）表示文件真的在，没录成或没留下文件是 null。
 // warnings：录制过程里出的问题（固定说明，不含页面内容）；录制出错不会让会话失败。
 export type RecordLevel = 'video' | 'trace';
-export interface RecordRecord { level: RecordLevel; video: string | null; trace: string | null; warnings: string[] }
+// stopped：录到一半停了（页面导航到了非默认模式的主机）：at 是停的时间，host 是那个主机（已脱敏），已录的部分仍在 video / trace 里；没停过没有这个键。
+export interface RecordStopped { at: string; reason: 'left-default-mode'; host: string }
+export interface RecordRecord { level: RecordLevel; video: string | null; trace: string | null; warnings: string[]; stopped?: RecordStopped }
 export const RECORD_VIDEO_FILE = 'video.webm';
 export const RECORD_TRACE_FILE = 'trace.zip';
 

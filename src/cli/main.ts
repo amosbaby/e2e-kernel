@@ -66,7 +66,7 @@ function helpText(selfCmd: string): string {
     '                                          --profile 选 profile：不写就用域名所在的组；域名没编组时可借用某个组的登录（不能带槽）；域名属于别的组则拒绝',
     '                                          --readonly 强制这个会话只读（不管域名规则）：只放行读和严格的 GraphQL query，其余写请求一律拦下；驱动不能拦网络时 open 失败',
     '                                          --allow 只用在「不允许」的域名上：放行清单（格式同 step --allow），人在弹框里选「可写」才生效，只放行清单里的写，不记住；选「只读」则清单不生效',
-    '                                          --record 录视频（可选加 trace）放进记录目录：要人在弹框里批准并选范围（21，批准后原样重试）；只用在默认模式的域名上，trace 要实例上没有别的会话；只能用命令行开，MCP 不开放；视频和 trace 会录下页面内容，trace 的请求头含 cookie 和令牌，按机密保管',
+    '                                          --record 录视频（可选加 trace）放进记录目录：要人在弹框里批准并选范围（21，批准后原样重试）；只用在默认模式的域名上（页面导航到别的模式的主机时自动停录，已录的保留），trace 要实例上没有别的会话；只能用命令行开，MCP 不开放；视频和 trace 会录下页面内容，trace 的请求头含 cookie 和令牌，按机密保管',
     '                                          --touch 只让这个会话页模拟触屏（(pointer: coarse)、触摸事件）；click 仍发鼠标事件，弹窗和新标签页不继承；不能模拟时 open 失败（11）',
     '  step <会话> <JSON 数组> [--keep-going] [--allow <JSON>] [--json]    失败默认拦住后面的操作；--keep-going 让后面的照跑',
     '  step <会话> --stdin [--keep-going] [--allow <JSON>] [--json]        从标准输入读 JSON 数组',

@@ -1162,6 +1162,42 @@ test('open --record: a person approves, the session records a video and a trace,
   }
 });
 
+test('open --record: navigating from a default host to a read-only one (localhost, by a temporary rules.json) stops the recording, keeps what was recorded, and says why', { timeout: 240_000 }, async () => {
+  const own = makeTmpHome();
+  writeFileSync(own.home.rulesFile, JSON.stringify({ version: 1, rules: [{ match: 'localhost', mode: 'readonly' }] }));
+  const dialog = fakeDialog((r: DialogRequest): DialogResult => (r.title.includes('录制会话') ? { kind: 'button', button: '视频和 trace' } : approving(r)));
+  const k = await startKernel({ focus: noFocus, home: own.home, driver: createPlaywrightDriver(), dialog });
+  try {
+    // 先批准规则，再批准录制：每道闸一次 21，人点完原样重试
+    let opened = await e2kAt(own.home, undefined, 'open', origin + '/index.html', '--record', '--name', 'leave', '--json');
+    for (let i = 0; i < 3 && opened.code === 21; i++) {
+      await settle();
+      opened = await e2kAt(own.home, undefined, 'open', origin + '/index.html', '--record', '--name', 'leave', '--json');
+    }
+    assert.equal(opened.code, 0, opened.out + opened.err);
+    const open = JSON.parse(opened.out);
+    assert.equal(open.mode, 'default', 'the start page is on a default host');
+    assert.equal(open.record.level, 'trace');
+    await settle(800);
+
+    const away = await e2kAt(own.home, JSON.stringify([{ op: 'goto', url: server.altOrigin + '/index.html' }]), 'step', open.session, '--stdin', '--json');
+    assert.equal(away.code, 0, away.out + away.err);
+    await settle(800);
+
+    const close = JSON.parse((await e2kAt(own.home, undefined, 'close', open.session, '--verdict', 'undetermined', '--because', 'leave', '--json')).out);
+    const rec = JSON.parse(readFileSync(close.resultPath, 'utf8')).start.record;
+    assert.deepEqual([rec.video, rec.trace], ['video.webm', 'trace.zip']);
+    assert.deepEqual([rec.stopped.reason, rec.stopped.host], ['left-default-mode', 'localhost']);
+    assert.match(rec.warnings.join('|'), /已停止录制/);
+    assert.deepEqual([...readFileSync(join(close.runDir, 'video.webm')).subarray(0, 4)], [0x1a, 0x45, 0xdf, 0xa3], 'the video recorded before leaving is a real webm');
+    assert.deepEqual([...readFileSync(join(close.runDir, 'trace.zip')).subarray(0, 2)], [0x50, 0x4b]);
+    assert.match(readFileSync(close.reportPath, 'utf8'), /id="record-stopped"/);
+  } finally {
+    await k.stop();
+    own.cleanup();
+  }
+});
+
 test('permissions and shutdown', { timeout: 180_000 }, async () => {
   assert.equal(statSync(home.root).mode & 0o777, 0o700);
   assert.equal(statSync(home.socket).mode & 0o777, 0o600);
