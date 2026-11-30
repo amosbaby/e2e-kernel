@@ -1,9 +1,9 @@
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkExecutable, resolveProvider } from '../../src/drivers/playwright/providers.ts';
+import { checkExecutable, resolveProvider, seedNotFirstRun } from '../../src/drivers/playwright/providers.ts';
 import type { E2kError } from '../../src/shared/errors.ts';
 
 const dirs: string[] = [];
@@ -79,6 +79,7 @@ test('resolveProvider: the default is playwright-chromium and honours --no-start
   const p = resolveProvider({});
   assert.equal(p.id, 'playwright-chromium');
   assert.equal(p.closeOnboarding, false);
+  assert.equal(p.seedNotFirstRun, false);
   assert.equal(p.honorsNoStartupWindow, true);
   assert.equal(p.flushOnPageClose, false);
 });
@@ -104,6 +105,7 @@ test('resolveProvider: ego-lite is found in the given app directories, closes on
   assert.equal(r.id, 'ego-lite');
   assert.equal(r.executable, p);
   assert.equal(r.closeOnboarding, true);
+  assert.equal(r.seedNotFirstRun, true);
   assert.equal(r.honorsNoStartupWindow, false);
   assert.equal(r.flushOnPageClose, true);
   assert.equal(r.bundleId, 'com.example.ego');
@@ -118,4 +120,43 @@ test('resolveProvider: ego-lite that is not installed is a usage error with a ne
     assert.ok(isUsage(e));
     assert.ok(typeof (e as E2kError).next === 'string');
   }
+});
+
+test('seedNotFirstRun writes ego_config.json with only not_first_run when there is none, mode 0600', () => {
+  const d = tmp();
+  seedNotFirstRun(d);
+  assert.deepEqual(JSON.parse(readFileSync(join(d, 'ego_config.json'), 'utf8')), { not_first_run: true });
+  assert.equal(lstatSync(join(d, 'ego_config.json')).mode & 0o777, 0o600);
+  assert.deepEqual(readdirSync(d), ['ego_config.json']);   // 没留临时文件
+});
+
+test('seedNotFirstRun keeps the other keys of an existing file and adds the marker', () => {
+  const d = tmp();
+  writeFileSync(join(d, 'ego_config.json'), '{"uninstalled_agent_skill_links_removed": true}');
+  seedNotFirstRun(d);
+  assert.deepEqual(JSON.parse(readFileSync(join(d, 'ego_config.json'), 'utf8')), { uninstalled_agent_skill_links_removed: true, not_first_run: true });
+});
+
+test('seedNotFirstRun leaves a file that already has the marker untouched', () => {
+  const d = tmp();
+  const text = '{"not_first_run":true,"x":1}';
+  writeFileSync(join(d, 'ego_config.json'), text);
+  seedNotFirstRun(d);
+  assert.equal(readFileSync(join(d, 'ego_config.json'), 'utf8'), text);
+});
+
+test('seedNotFirstRun does not touch a file it cannot understand or a symlink, and never throws', () => {
+  const d = tmp();
+  for (const bad of ['not json', '[1]', 'null', '']) {
+    writeFileSync(join(d, 'ego_config.json'), bad);
+    seedNotFirstRun(d);
+    assert.equal(readFileSync(join(d, 'ego_config.json'), 'utf8'), bad);
+  }
+  rmSync(join(d, 'ego_config.json'));
+  const target = join(d, 'elsewhere.json');
+  writeFileSync(target, '{}');
+  symlinkSync(target, join(d, 'ego_config.json'));
+  seedNotFirstRun(d);
+  assert.equal(readFileSync(target, 'utf8'), '{}');
+  assert.doesNotThrow(() => { seedNotFirstRun(join(d, 'no-such-dir')); });
 });

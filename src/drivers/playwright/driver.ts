@@ -11,7 +11,7 @@ import type { BrowserInfo, BrowserSelector, Capabilities, Check, Decision, Descr
 import { isRef } from '../../shared/ops.ts';
 import type { AssertKind, Target, Viewport, WaitCond } from '../../shared/ops.ts';
 import { createTargetParams, startBrowser } from './browser-process.ts';
-import { DEFAULT_PROVIDER, resolveProvider } from './providers.ts';
+import { DEFAULT_PROVIDER, resolveProvider, seedNotFirstRun } from './providers.ts';
 import type { Provider } from './providers.ts';
 import { isSameOriginRequest } from './origin.ts';
 import type { BrowserProcess } from './browser-process.ts';
@@ -1295,6 +1295,7 @@ class PlaywrightDriver implements Driver {
     if (profile.userDataDir === '' || !isAbsolute(profile.userDataDir)) throw new DriverError('other', 'userDataDir must be an absolute path');
     // 浏览器由我们自己 spawn，管道通信（browser-process.ts）；信号归内核自己：关停时由内核停实例，不让 Playwright 或终端的信号直接打到浏览器。
     let proc: BrowserProcess;
+    if (this.provider.seedNotFirstRun) seedNotFirstRun(profile.userDataDir);   // 引导页不出现；关引导页（closeOnboarding）留作兜底
     try {
       proc = startBrowser(this.executablePath, profile.userDataDir);
     } catch (e) {

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, realpathSync, accessSync, constants } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, accessSync, constants, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { chromium } from 'playwright';
@@ -18,6 +18,7 @@ export interface Provider {
   label: string;                       // 报告和 doctor 里显示
   executable: string;                  // 可执行文件的绝对路径；缺省 provider 没装时可能是空串（selfCheck 报告）
   closeOnboarding: boolean;            // 启动后关掉浏览器自己的首次引导页（chrome://onboarding/）
+  seedNotFirstRun: boolean;            // 启动前在 user-data-dir 里预置「不是第一次运行」的标记（ego_config.json），引导页就不出现（见 seedNotFirstRun）
   honorsNoStartupWindow: boolean;      // 是否遵守 --no-startup-window；不遵守的启动时会多出一个窗口
   flushOnPageClose: boolean;           // 停止之前要先关掉还开着的页，cookie 才会落盘（不理 Browser.close 的浏览器）
   bundleId?: string;                   // macOS 应用的 bundle id（焦点管家认「前台是不是 e2k 的浏览器」用）
@@ -68,7 +69,7 @@ function defaultProvider(): Provider {
   try {
     executable = chromium.executablePath();
   } catch { /* 没装：selfCheck 报告 */ }
-  return { id: 'playwright-chromium', label: 'Playwright Chromium', executable, closeOnboarding: false, honorsNoStartupWindow: true, flushOnPageClose: false };
+  return { id: 'playwright-chromium', label: 'Playwright Chromium', executable, closeOnboarding: false, seedNotFirstRun: false, honorsNoStartupWindow: true, flushOnPageClose: false };
 }
 
 function withBundleId(p: Provider, env: ProviderEnv): Provider {
@@ -81,7 +82,7 @@ export function resolveProvider(sel: BrowserSelector = {}, env: ProviderEnv = {}
   if (sel.path !== undefined && sel.preset !== undefined) throw new E2kError('usage', '--browser 和 --browser-path 只能给一个');
   if (sel.path !== undefined) {
     const executable = checkExecutable(sel.path, env);
-    return withBundleId({ id: 'custom', label: '自定义浏览器', executable, closeOnboarding: false, honorsNoStartupWindow: true, flushOnPageClose: false }, env);
+    return withBundleId({ id: 'custom', label: '自定义浏览器', executable, closeOnboarding: false, seedNotFirstRun: false, honorsNoStartupWindow: true, flushOnPageClose: false }, env);
   }
   const preset = sel.preset ?? DEFAULT_PROVIDER;
   if (!PRESETS.includes(preset)) throw new E2kError('usage', `没有这个浏览器预置：可选 ${PRESETS.join('、')}`);
@@ -90,5 +91,33 @@ export function resolveProvider(sel: BrowserSelector = {}, env: ProviderEnv = {}
   const found = (env.appDirs ?? ['/Applications', join(home, 'Applications')]).map((d) => join(d, EGO_LITE_RELATIVE)).find((p) => existsSync(p));
   if (found === undefined) throw new E2kError('usage', '没找到 ego lite：它应该装在 /Applications 或 ~/Applications 里', '用 --browser-path 指定它的可执行文件');
   const executable = checkExecutable(found, env);
-  return withBundleId({ id: 'ego-lite', label: 'ego lite', executable, closeOnboarding: true, honorsNoStartupWindow: false, flushOnPageClose: true }, env);
+  return withBundleId({ id: 'ego-lite', label: 'ego lite', executable, closeOnboarding: true, seedNotFirstRun: true, honorsNoStartupWindow: false, flushOnPageClose: true }, env);
+}
+
+// ego lite 的首次引导页：关掉窗口 ego 不当成完成，只有 `<user-data-dir>/ego_config.json` 里的 not_first_run 为 true 才不再出现
+// （实测：人在引导页点完会写它；只预置这一个键、引导页就不出现）。启动前补上这个键，其余键原样保留。
+// 尽力而为：写不了（文件不是普通文件、不是 JSON 对象、目录不可写）就不动，由启动后关引导页兜底。user-data-dir 由调用方保证是自己的专用 profile 目录。
+export function seedNotFirstRun(userDataDir: string): void {
+  const file = join(userDataDir, 'ego_config.json');
+  try {
+    let config: Record<string, unknown> = {};
+    try {
+      const st = lstatSync(file);
+      if (!st.isFile()) return;   // 符号链接、目录：不碰
+      const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return;
+      config = parsed as Record<string, unknown>;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return;   // 读不了或不是 JSON：别覆盖
+    }
+    if (config['not_first_run'] === true) return;
+    const tmp = `${file}.e2k-${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ ...config, not_first_run: true }, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    try {
+      renameSync(tmp, file);
+    } catch (e) {
+      try { rmSync(tmp, { force: true }); } catch { /* 留下临时文件也无妨 */ }
+      throw e;
+    }
+  } catch { /* 兜底：closeOnboarding */ }
 }
