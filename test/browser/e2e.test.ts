@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { createPlaywrightDriver } from '../../src/drivers/playwright/driver.ts';
+import { createTestDriver } from '../support/test-driver.ts';
 import { startKernel } from '../../src/kernel/server.ts';
 import type { KernelHandle } from '../../src/kernel/server.ts';
 import { call } from '../../src/shared/client.ts';
@@ -69,7 +69,7 @@ function allFilesUnder(dir: string): string[] {
 before(async () => {
   server = await startFixtureServer();
   origin = server.origin;
-  kernel = await startKernel({ focus: noFocus, home, driver: createPlaywrightDriver(), dialog: fakeDialog(approving) });   // 批准走真路径：21 → 假对话框回「批准」→ 原样重试
+  kernel = await startKernel({ focus: noFocus, home, driver: createTestDriver(), dialog: fakeDialog(approving) });   // 批准走真路径：21 → 假对话框回「批准」→ 原样重试
 });
 
 after(async () => {
@@ -96,7 +96,7 @@ async function loginAfterChoice(h: typeof home, url: string, steps = 1): Promise
 
 test('a page opened by login leaves its cookie for later sessions', { timeout: 180_000 }, async () => {
   const own = makeTmpHome();
-  const k = await startKernel({ focus: noFocus, home: own.home, driver: createPlaywrightDriver(), dialog: fakeDialog(choosingMode('默认')) });
+  const k = await startKernel({ focus: noFocus, home: own.home, driver: createTestDriver(), dialog: fakeDialog(choosingMode('默认')) });
   try {
     const begin = await loginAfterChoice(own.home, origin + '/login.html');
     assert.ok((await call(own.home, 'login.end', begin)).ok);
@@ -498,7 +498,7 @@ test('a popup opened with noopener by a read-only session page is still read-onl
 test('a click that is redirected into another group freezes the session: step exits 22, the session refuses everything afterwards, and result.json records other-group', { timeout: 180_000 }, async () => {
   const own = makeTmpHome();
   writeFileSync(own.home.rulesFile, JSON.stringify({ version: 1, rules: [], loginHosts: [], groups: [{ name: 'a', hosts: ['127.0.0.1'] }, { name: 'b', hosts: ['localhost'] }] }));
-  const k = await startKernel({ focus: noFocus, home: own.home, driver: createPlaywrightDriver(), dialog: fakeDialog(approving) });
+  const k = await startKernel({ focus: noFocus, home: own.home, driver: createTestDriver(), dialog: fakeDialog(approving) });
   const run = (input: string | undefined, ...args: string[]): Promise<Run> => e2kAt(own.home, input, ...args);
   try {
     const gate = await run(undefined, 'open', origin + '/cross-hop.html', '--json');
@@ -530,7 +530,7 @@ test('a click that is redirected into another group freezes the session: step ex
 // 登录时选「只读」：这个登录窗口自己发出的写（发往 localhost 的 /api/login，和发回本主机的 /api/x）都被拦，之后开这个主机也是只读。
 test('login on an unlisted host answered read-only: the window\'s own writes are blocked and counted, and a later open of that host is read-only with the reason on record', { timeout: 180_000 }, async () => {
   const own = makeTmpHome();
-  const k = await startKernel({ focus: noFocus, home: own.home, driver: createPlaywrightDriver(), dialog: fakeDialog(choosingMode('只读')) });
+  const k = await startKernel({ focus: noFocus, home: own.home, driver: createTestDriver(), dialog: fakeDialog(choosingMode('只读')) });
   try {
     const from = server.hits.length;
     const begin = await loginAfterChoice(own.home, server.altOrigin + '/login-writes.html', 2);   // 只读：两步
@@ -559,7 +559,7 @@ async function startOwn(rules: unknown, script?: (r: DialogRequest) => DialogRes
   const tmpOwn = makeTmpHome();
   writeFileSync(tmpOwn.home.rulesFile, JSON.stringify(rules));
   const d = fakeDialog(script);
-  const k = await startKernel({ focus: noFocus, home: tmpOwn.home, driver: createPlaywrightDriver(), dialog: d });
+  const k = await startKernel({ focus: noFocus, home: tmpOwn.home, driver: createTestDriver(), dialog: d });
   return {
     h: tmpOwn.home, k, d,
     run: (input, ...args) => e2kAt(tmpOwn.home, input, ...args),
@@ -1111,7 +1111,7 @@ test('the MCP shell over stdio: initialize, tools/list, open, step, close agains
 test('open --record: a person approves, the session records a video and a trace, a second session on that profile is busy, and the files and the report are real', { timeout: 240_000 }, async () => {
   const own = makeTmpHome();
   const dialog = fakeDialog((r: DialogRequest): DialogResult => (r.title.includes('录制会话') ? { kind: 'button', button: '视频和 trace' } : approving(r)));
-  const k = await startKernel({ focus: noFocus, home: own.home, driver: createPlaywrightDriver(), dialog });
+  const k = await startKernel({ focus: noFocus, home: own.home, driver: createTestDriver(), dialog });
   try {
     const ask = await e2kAt(own.home, undefined, 'open', origin + '/index.html', '--record', '--name', 'rec', '--json');
     assert.equal(ask.code, 21, 'the person is asked first');
@@ -1166,7 +1166,7 @@ test('open --record: navigating from a default host to a read-only one (localhos
   const own = makeTmpHome();
   writeFileSync(own.home.rulesFile, JSON.stringify({ version: 1, rules: [{ match: 'localhost', mode: 'readonly' }] }));
   const dialog = fakeDialog((r: DialogRequest): DialogResult => (r.title.includes('录制会话') ? { kind: 'button', button: '视频和 trace' } : approving(r)));
-  const k = await startKernel({ focus: noFocus, home: own.home, driver: createPlaywrightDriver(), dialog });
+  const k = await startKernel({ focus: noFocus, home: own.home, driver: createTestDriver(), dialog });
   try {
     // 先批准规则，再批准录制：每道闸一次 21，人点完原样重试
     let opened = await e2kAt(own.home, undefined, 'open', origin + '/index.html', '--record', '--name', 'leave', '--json');

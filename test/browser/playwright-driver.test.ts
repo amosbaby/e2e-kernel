@@ -9,7 +9,8 @@ import { chromium } from 'playwright';
 import { redactText } from '../../src/shared/redact.ts';
 import { DriverError } from '../../src/driver/types.ts';
 import type { Decision, Instance, Page, RequestInfo } from '../../src/driver/types.ts';
-import { createPlaywrightDriver, describeCandidates, dropTruncatedRuns, guardedHints, interceptHint } from '../../src/drivers/playwright/driver.ts';
+import { createTestDriver, testHeadless } from '../support/test-driver.ts';
+import { describeCandidates, dropTruncatedRuns, guardedHints, interceptHint } from '../../src/drivers/playwright/driver.ts';
 import { runOps } from '../../src/kernel/executor.ts';
 import { Recorder } from '../../src/kernel/recorder.ts';
 import { startFixtureServer } from '../support/fixture-server.ts';
@@ -18,7 +19,7 @@ import type { FixtureServer } from '../support/fixture-server.ts';
 // 整份文件共用一个 fixture 服务和一个浏览器实例；每条测试自己开一页。
 // 动作等目标的上限压到 1.5 秒：「永远不出现」的目标也只等这么久，测试才快。
 const ACTION_WAIT_MS = 1500;
-const driver = createPlaywrightDriver({ actionTimeoutMs: ACTION_WAIT_MS });
+const driver = createTestDriver({ actionTimeoutMs: ACTION_WAIT_MS });
 const tmpDirs: string[] = [];
 let server: FixtureServer;
 let inst: Instance;
@@ -188,10 +189,10 @@ test('launch refuses a relative or empty user data dir', { timeout: 60_000 }, as
 // 抢在内核自己的收尾前面。不发真信号：在一个干净的子进程里 launch，看进程上有没有多出监听器
 // （处理器每个进程只装一次，本文件里别的测试已经 launch 过，所以不能在本进程里数）。
 test('launch does not add Playwright signal handlers to the process', { timeout: 60_000 }, () => {
-  const script = `import { createPlaywrightDriver } from './src/drivers/playwright/driver.ts';
+  const script = `import { createTestDriver } from './test/support/test-driver.ts';
 const count = () => ['SIGINT', 'SIGTERM', 'SIGHUP'].map((s) => process.listenerCount(s));
 const before = count();
-const inst = await createPlaywrightDriver().launch({ name: 'signals', userDataDir: ${JSON.stringify(makeTmp('e2k-pw-'))} });
+const inst = await createTestDriver().launch({ name: 'signals', userDataDir: ${JSON.stringify(makeTmp('e2k-pw-'))} });
 const after = count();
 await inst.stop();
 console.log(JSON.stringify({ before, after }));
@@ -429,15 +430,16 @@ test('profile data is flushed when the instance stops: a cookie with an expiry i
 test('launch reports a browser that cannot be started as a DriverError without a path in the message, and leaves nothing running', { timeout: 60_000 }, async () => {
   const missing = join(makeTmp('e2k-nobrowser-'), 'no-such-browser');
   const dir = makeTmp('e2k-nolaunch-');
-  await assert.rejects(createPlaywrightDriver({ executablePath: missing }).launch({ name: 'x', userDataDir: dir }), (e: unknown) =>
+  await assert.rejects(createTestDriver({ executablePath: missing }).launch({ name: 'x', userDataDir: dir }), (e: unknown) =>
     e instanceof DriverError && e.kind === 'other' && /browser failed to start \(ENOENT\)/.test(e.message) && !e.message.includes(missing));
   assert.deepEqual(processesOf(dir), []);
 });
 
-test('the launched browser is headed', { timeout: 60_000 }, async () => {
+// 内核自己的启动永远是有头的（browserArgs 默认不带 --headless，单元测试守着）；测试用的驱动默认无头（test-driver.ts），E2K_TEST_HEADED=1 时有头。
+test('the browser is headed exactly when the test driver was asked to be (E2K_TEST_HEADED=1), and headless by default', { timeout: 60_000 }, async () => {
   const ua = await page.evaluate('navigator.userAgent');
   assert.equal(typeof ua, 'string');
-  assert.ok(!(ua as string).includes('Headless'), ua as string);
+  assert.equal((ua as string).includes('Headless'), testHeadless(), ua as string);
 });
 
 test('request handler sees writes with bodies and can block them', { timeout: 60_000 }, async () => {
@@ -829,7 +831,7 @@ test('page and request ids are not reused across launches of one driver object',
 
 test('native form submits show up as navigation writes', { timeout: 60_000 }, async () => {
   // docs/m0-findings.md 的结论是 nativeFormSubmit: 'not-covered' 时，把这条的断言体换成：
-  //   assert.equal(createPlaywrightDriver().capabilities.nativeFormSubmit, 'not-covered');
+  //   assert.equal(createTestDriver().capabilities.nativeFormSubmit, 'not-covered');
   await page.goto(server.origin + '/form.html');
   await page.click('#submit-form'); await settle();
   assert.ok(seen.some(r => r.method === 'POST' && r.url.endsWith('/api/form') && r.isNavigation && r.pageId === page.id));
@@ -1519,7 +1521,7 @@ test('stopping the instance fires onClosed once for it and for each open page, a
 
 test('killing the browser process fires Instance.onClosed', { timeout: 60_000 }, async () => {
   const dir = makeTmp('e2k-kill-');
-  const victim = await createPlaywrightDriver().launch({ name: 'x', userDataDir: dir });
+  const victim = await createTestDriver().launch({ name: 'x', userDataDir: dir });
   let closed = 0; victim.onClosed(() => closed++);
   try { execFileSync('pkill', ['-9', '-f', dir]); } catch { /* pkill 没匹配到时退出码非零，下面的断言会失败 */ }
   await until(() => closed === 1);
@@ -1529,7 +1531,7 @@ test('killing the browser process fires Instance.onClosed', { timeout: 60_000 },
 test('browser death with session pages open: page listeners already see health().ok === false, then the instance listener fires', { timeout: 60_000 }, async () => {
   const dir = makeTmp('e2k-kill2-');
   const errors: unknown[] = [];
-  const victim = await createPlaywrightDriver({ onListenerError: (e) => errors.push(e) }).launch({ name: 'x', userDataDir: dir });
+  const victim = await createTestDriver({ onListenerError: (e) => errors.push(e) }).launch({ name: 'x', userDataDir: dir });
   const order: string[] = [];
   const pageHealth: Promise<{ ok: boolean }>[] = [];
   let pageFired = 0;
@@ -1573,7 +1575,7 @@ test('a tab closed from outside the driver API fires Page.onClosed once while th
 
 test('a throwing listener does not stop the others, and its error reaches onListenerError', { timeout: 60_000 }, async () => {
   const errors: unknown[] = [];
-  const own = await createPlaywrightDriver({ onListenerError: (e) => errors.push(e) }).launch({ name: 'thrower', userDataDir: makeTmp('e2k-throw-') });
+  const own = await createTestDriver({ onListenerError: (e) => errors.push(e) }).launch({ name: 'thrower', userDataDir: makeTmp('e2k-throw-') });
   const p = await own.openPage({});
   const fired: string[] = [];
   p.onClosed(() => { fired.push('page-1'); throw new Error('page listener bug'); });
@@ -1586,7 +1588,7 @@ test('a throwing listener does not stop the others, and its error reaches onList
 });
 
 test('without a hook, a listener error is rethrown asynchronously (uncaughtException) and the other listeners still run', { timeout: 60_000 }, async () => {
-  const own = await createPlaywrightDriver().launch({ name: 'rethrow', userDataDir: makeTmp('e2k-rethrow-') });
+  const own = await createTestDriver().launch({ name: 'rethrow', userDataDir: makeTmp('e2k-rethrow-') });
   const fired: string[] = [];
   own.onClosed(() => { fired.push('first'); throw new Error('kernel handler bug'); });
   own.onClosed(() => { fired.push('second'); });

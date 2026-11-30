@@ -21,6 +21,14 @@ test('browserArgs controls the browser over a pipe: no TCP debugging port, no st
   assert.equal(args.filter((a) => a.startsWith('--user-data-dir')).length, 1);
 });
 
+test('browserArgs is headed unless asked otherwise: the kernel never passes headless, only the tests do', () => {
+  assert.deepEqual(browserArgs('/tmp/p').filter((a) => /headless/i.test(a)), []);
+  assert.deepEqual(browserArgs('/tmp/p', false).filter((a) => /headless/i.test(a)), []);
+  const headless = browserArgs('/tmp/p', true);
+  assert.ok(headless.includes('--headless=new'));
+  assert.deepEqual(headless.filter((a) => !a.startsWith('-')), [], 'still no argument that could be taken for a start page');
+});
+
 test('browserArgs keeps the Playwright switches the profile and the page behaviour depend on', () => {
   for (const need of ['--use-mock-keychain', '--password-store=basic',   // 已有 profile 的 cookie 加密方式
     '--disable-popup-blocking', '--disable-renderer-backgrounding', '--disable-background-timer-throttling',

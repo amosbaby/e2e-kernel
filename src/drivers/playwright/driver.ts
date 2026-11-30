@@ -193,6 +193,8 @@ export interface DriverOptions {
   executablePath?: string;
   // 人选的浏览器（见 providers.ts）；不给就是 Playwright 自带的 Chromium。executablePath 给了就以它为准（只换路径，不换 provider）。
   browser?: BrowserSelector;
+  // 无头启动浏览器：内核从不传它（登录要人在窗口里做），测试用它（test/support/test-driver.ts），免得浏览器窗口弹到最前面。
+  headless?: boolean;
 }
 
 // 密码类输入框的选择器：不要求可见，宁可多判成「有」，少记一条请求体。
@@ -1297,6 +1299,7 @@ class PlaywrightDriver implements Driver {
   private readonly counters: Counters = { page: 0, request: 0 };
   private readonly reportListenerError: (e: unknown) => void;
   private readonly actionTimeoutMs: number;
+  private readonly headless: boolean;
   private readonly executablePath: string;
   private readonly provider: Provider;
 
@@ -1310,6 +1313,7 @@ class PlaywrightDriver implements Driver {
     };
     this.reportListenerError = opts.onListenerError ?? rethrowAsync;
     this.actionTimeoutMs = opts.actionTimeoutMs ?? ACTION_TIMEOUT_MS;
+    this.headless = opts.headless === true;
   }
 
   async selfCheck(): Promise<Check[]> {
@@ -1333,7 +1337,7 @@ class PlaywrightDriver implements Driver {
     let proc: BrowserProcess;
     if (this.provider.seedNotFirstRun) seedNotFirstRun(profile.userDataDir);   // 引导页不出现；关引导页（closeOnboarding）留作兜底
     try {
-      proc = startBrowser(this.executablePath, profile.userDataDir);
+      proc = startBrowser(this.executablePath, profile.userDataDir, this.headless ? { headless: true } : {});
     } catch (e) {
       throw mapError(e);
     }

@@ -65,8 +65,9 @@ export function createTargetParams(url: string, foreground: boolean): { url: str
   return { url, background: !foreground };
 }
 
-export function browserArgs(userDataDir: string): string[] {
-  return [...BROWSER_SWITCHES, '--remote-debugging-pipe', '--no-startup-window', `--user-data-dir=${userDataDir}`];
+// headless：无头（--headless=new）。内核从不开它（登录要人在窗口里做，人也要看得见页面）；测试用它，免得跑测试时浏览器窗口弹到最前面。
+export function browserArgs(userDataDir: string, headless = false): string[] {
+  return [...BROWSER_SWITCHES, '--remote-debugging-pipe', '--no-startup-window', ...(headless ? ['--headless=new'] : []), `--user-data-dir=${userDataDir}`];
 }
 
 // ---- 管道上的 CDP 传输 ----
@@ -181,6 +182,7 @@ export interface BrowserProcessDeps {
   spawn?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
   // 发信号：pid 为负表示进程组。默认 process.kill。
   kill?: (pid: number, signal: NodeJS.Signals) => void;
+  headless?: boolean;
 }
 
 const DEFAULT_GRACE_MS = 3000;
@@ -191,7 +193,7 @@ export function startBrowser(executable: string, userDataDir: string, deps: Brow
   // 一律 argv，不经 shell。detached：自成进程组，终端里的 Ctrl-C 不会直接打到浏览器（关停由内核自己做）；
   // 内核自己意外没了，管道断开，浏览器随之退出，不会留下带登录态的孤儿进程。
   // stdio：0、1、2 不要；3 是浏览器读的管道，4 是浏览器写的管道。
-  const child = spawn(executable, browserArgs(userDataDir), { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], detached: true, shell: false });
+  const child = spawn(executable, browserArgs(userDataDir, deps.headless === true), { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], detached: true, shell: false });
   const write = child.stdio[3];
   const read = child.stdio[4];
   if (write === null || write === undefined || read === null || read === undefined) {

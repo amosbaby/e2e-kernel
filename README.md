@@ -91,9 +91,10 @@ The CLI messages, the text output and `report.html` are in Chinese; field names,
 
 ```sh
 npm run check         # fast, no browser: typecheck, unit and kernel tests, public-repo scan
-npm run check:all     # check, then the headed-Chromium tests (test:browser, test:e2e); run before a PR
-npm run test:browser  # driver tests in a real headed Chromium
-npm run test:e2e      # build, then end-to-end acceptance on local fixtures
+npm run check:all     # check, then the real-Chromium tests (test:browser, test:e2e); run before a PR
+npm run test:browser  # driver tests in a real Chromium (headless by default, so no window comes to the front)
+npm run test:e2e      # build, then end-to-end acceptance on local fixtures (same)
+E2K_TEST_HEADED=1 npm run test:browser   # watch the browser: headed, as the kernel runs it
 npm run m0            # route-coverage and worker probes; results are described in docs/m0-findings.md
 ```
 
