@@ -869,9 +869,10 @@ export class SessionManager {
       const pending = modes.pending();
       if (pending === null) return;
       const short = modes.state().pendingHash ?? '文件被删了';   // 对外只露短哈希
-      // 键里有三样：已批准基线的完整哈希、待批的完整哈希。基线变了（别的批准落了盘）旧答案就对不上，
+      // 键里有已批准基线的完整哈希、待批的完整哈希、差异文字的哈希。基线变了（别的批准落了盘）旧答案就对不上，
       // 所以没用掉的旧批准不会在新基线上直接生效（比如改回一份早先批准过的文本，必须重新问）。
-      const key = `rules:${pending.baseHash ?? 'none'}:${pending.hash ?? 'deleted'}`;
+      // 第三样：框里差异文字的哈希。差异里有登录时选的模式（hostModes）带来的行，它变了而文件没变，人看到的就不是同一段话，不能沿用旧答案。
+      const key = `rules:${pending.baseHash ?? 'none'}:${pending.hash ?? 'deleted'}:${sha256(pending.summary.join('\n')).slice(0, 16)}`;
       // 改动太多框里放不下（按字符判：差异超过 1300 字符或有一行超过 200 字符，见 rules.ts 的 summaryTooLong）：只给「拒绝」一个按钮，必然 denied，
       // 让人先看完整差异、拆开再改。框架文字加上差异万一仍超出弹框的限制（approval.ts 的 checkDialogText），也走这条路，不从 ask 抛「内容太长」。
       const FOOT = '拒绝：继续按上一次批准的规则（只有新增或改严（只读、不允许）的规则条目已先生效，其余等批准）';

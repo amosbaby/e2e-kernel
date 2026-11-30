@@ -3426,6 +3426,22 @@ test('an approved rule beats a stored "deny" host choice (open gets the rule\'s 
   await assert.rejects(bare.sm.open({ url: APP_ORIGIN }), (e: E2kError) => e.code === 'wait-approval' && /打开不允许的域名/.test(e.message));
 });
 
+test('the rules box key follows the shown difference: an approval of text that has since changed (a host choice moved) is not reused, the person is asked about the new text', async () => {
+  const dialog = fakeDialog(() => ({ kind: 'button', button: '批准' }));
+  const { sm, store, modes } = setupGate(dialog, { version: 1, rules: [{ match: 'app.example.com', mode: 'default' }] }, undefined, true);
+  store.update((r) => { r.hostModes['app.example.com'] = 'deny'; return r; });
+  modes.refresh();   // 差异里有「登录时选的不允许 → 默认」一行
+  await assert.rejects(sm.open({ url: RO }), isCode('wait-approval'));
+  await settleDialog();   // 批准了，但还没重试，答案留在框架里
+  assert.match(dialog.requests[0]!.lines.join('\n'), /登录时选的不允许 app\.example\.com/);
+  store.update((r) => { delete r.hostModes['app.example.com']; return r; });   // 文件没变，差异文字变了
+  modes.refresh();
+  await assert.rejects(sm.open({ url: RO }), isCode('wait-approval'));   // 旧批准对不上，重新问
+  await settleDialog();
+  assert.equal(dialog.requests.length, 2);
+  assert.doesNotMatch(dialog.requests[1]!.lines.join('\n'), /登录时选的不允许/);
+});
+
 test('a stored "deny" host stays denied while a read-only rule for it is only pending: requests to it from a default session and unattributed requests get 403, a top-level navigation into it is aborted', async () => {
   const { sm, fake, modes, home } = setupChosenDeny([]);
   const r = await sm.open({ url: 'http://localhost:5173/' });
