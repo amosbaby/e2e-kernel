@@ -267,11 +267,12 @@ function serve(o: KernelOptions, server: Server, log: KernelLog, pidFile: string
   // 唯一组装 SessionDeps 的地方。
   const store = ApprovalStore.open(home.approvalsFile, (line) => { log.write(line); });
   const modes = createRulesResolver(home.rulesFile, store);
+  const dialog = o.dialog ?? osascriptDialog();
   const sessions = new SessionManager({
     driver: trackInstances(driver, instances), home, modes, store, policy,
     idleMs: o.idleMs ?? DEFAULT_IDLE_MS, keepRuns: o.keepRuns ?? DEFAULT_KEEP_RUNS, now: () => new Date(),
     kernelVersion: version, log: (line) => { log.write(line); },
-    approvals: new Approvals(o.dialog ?? osascriptDialog(), (line) => { log.write(line); }),
+    approvals: new Approvals(dialog, (line) => { log.write(line); }),
     ...(o.headless === true ? { headless: true } : {}),
     focus: o.focus ?? macFocus({ log: (line) => { log.write(line); }, isOurBrowser: (id) => id === driver.browser?.bundleId }),
   });
@@ -385,6 +386,7 @@ function serve(o: KernelOptions, server: Server, log: KernelLog, pidFile: string
   let abortNow = (): void => {};
   const aborted = new Promise<void>((resolve) => { abortNow = resolve; });
   const shutdown = async (): Promise<void> => {
+    dialog.close?.();   // 还开着的批准框收掉：内核停了，答了也没人收
     const until = Date.now() + stopDeadlineMs;
     const drain = sessions.shutdown().catch((e: unknown) => {
       log.write(`关停收尾失败：${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);

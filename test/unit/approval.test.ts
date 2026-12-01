@@ -1,4 +1,7 @@
 import { test } from 'node:test';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { Approvals, checkDialogText, defaultExec, noDialog, headlessDialog, osascriptDialog, pendingError } from '../../src/kernel/approval.ts';
 import type { DialogRequest, DialogResult, ExecFn } from '../../src/kernel/approval.ts';
@@ -181,6 +184,29 @@ test('osascriptDialog: a malformed request is unavailable and runs nothing', asy
 
 test('noDialog is always unavailable', async () => {
   assert.deepEqual(await noDialog.show(req()), { kind: 'unavailable', why: '内核以 --no-dialogs 启动' });
+});
+
+test('osascriptDialog.close() kills a box that is still open (the real child process goes away) and later boxes are unavailable', async () => {
+  // 用 `sh -c 'sleep 30'` 代替 osascript：close 后子进程要被杀，show 立刻以 unavailable 返回，不等 30 秒。
+  const pidFile = join(mkdtempSync(join(tmpdir(), 'e2k-dlg-')), 'pid');
+  const d = osascriptDialog({ exec: (_f, _a, o) => defaultExec('sh', ['-c', `echo $$ > '${pidFile}'; exec sleep 30`], o), managerName: async () => 'Aqua' });
+  const shown = d.show(req());
+  for (let i = 0; i < 40 && !existsSync(pidFile); i++) await new Promise((r) => setTimeout(r, 50));
+  const pid = Number(readFileSync(pidFile, 'utf8').trim());
+  assert.ok(pid > 0);
+  const t0 = Date.now();
+  d.close?.();
+  assert.deepEqual(await shown, { kind: 'unavailable', why: '内核正在停止' });
+  assert.ok(Date.now() - t0 < 3000, 'did not wait for the 30 s sleep');
+  await new Promise((r) => setTimeout(r, 100));
+  assert.throws(() => process.kill(pid, 0), (e: NodeJS.ErrnoException) => e.code === 'ESRCH', 'the child process is gone');
+  assert.deepEqual(await d.show(req()), { kind: 'unavailable', why: '内核正在停止' }, 'closed: no new box');
+});
+
+test('osascriptDialog.close() with nothing open is harmless, and a box that finished before close is unaffected', async () => {
+  const d = osascriptDialog({ exec: async () => ({ stdout: 'button returned:允许, gave up:false\n' }), managerName: async () => 'Aqua' });
+  assert.deepEqual(await d.show(req()), { kind: 'button', button: '允许' });
+  d.close?.(); d.close?.();
 });
 
 test('headlessDialog is always unavailable and says why', async () => {

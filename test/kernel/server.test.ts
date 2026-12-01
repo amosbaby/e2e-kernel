@@ -387,6 +387,16 @@ test('stop() closes sessions, stops the browser and removes socket and pid file'
   assert.equal(JSON.parse(readFileSync(join(runDir, 'result.json'), 'utf8')).closedBy, 'kernel-shutdown');
 });
 
+test('stop() closes the dialog first so a box still on screen does not outlive the kernel', async () => {
+  await k.stop();   // beforeEach 起的那个先停掉
+  const dialog = fakeDialog();
+  let closed = 0;
+  const k2 = await startKernel({ focus: noFocus, home, driver: new FakeDriver({ pages: pages() }), dialog: { show: (r) => dialog.show(r), close: () => { closed++; } } });
+  await k2.stop();
+  assert.equal(closed, 1);
+  k = await startKernel({ focus: noFocus, home, driver: new FakeDriver({ pages: pages() }), dialog: fakeDialog() });   // afterEach 要有东西可停
+});
+
 test('a second stop() just returns', async () => {
   await k.stop();
   await k.stop();

@@ -8,9 +8,10 @@ import { E2kError } from '../shared/errors.ts';
 
 export interface DialogRequest { title: string; lines: string[]; buttons: string[]; defaultButton: string; timeoutSec: number }
 export type DialogResult = { kind: 'button'; button: string } | { kind: 'timeout' } | { kind: 'unavailable'; why: string };
-export interface Dialog { show(r: DialogRequest): Promise<DialogResult> }
+// close：内核停止时收掉还开着的框（osascript 子进程杀掉），之后再来的 show 一律弹不出。没有可收的实现可以不给。
+export interface Dialog { show(r: DialogRequest): Promise<DialogResult>; close?(): void }
 
-export type ExecFn = (file: string, args: string[], o: { timeout: number }) => Promise<{ stdout: string }>;
+export type ExecFn = (file: string, args: string[], o: { timeout: number; signal?: AbortSignal }) => Promise<{ stdout: string }>;
 
 export const MAX_LINE_CHARS = 200;
 export const MAX_BODY_CHARS = 1500;
@@ -51,7 +52,7 @@ const SCRIPT_LINES = [
 const RESULT_SHAPE = /^button returned:(.*), gave up:(true|false)$/;
 
 export const defaultExec: ExecFn =(file, args, o) => new Promise((resolve, reject) => {
-  execFile(file, args, { timeout: o.timeout, killSignal: 'SIGKILL', maxBuffer: 64 * 1024, encoding: 'utf8' }, (error, stdout, stderr) => {
+  execFile(file, args, { timeout: o.timeout, killSignal: 'SIGKILL', maxBuffer: 64 * 1024, encoding: 'utf8', ...(o.signal === undefined ? {} : { signal: o.signal }) }, (error, stdout, stderr) => {
     // 回调式 execFile 的 error 上没有 stderr：挂上它，osascript 的「用户取消」靠它认（isUserCancel 只看这个字段）。
     if (error !== null) reject(Object.assign(error, { stderr }));
     else resolve({ stdout });
@@ -86,23 +87,35 @@ export function osascriptDialog(o: { exec?: ExecFn; managerName?: () => Promise<
   const exec = o.exec ?? defaultExec;
   const managerName = o.managerName ?? defaultManagerName;
   let aqua: Promise<boolean> | undefined;   // 第一次 show 前问一次 launchctl，之后沿用
+  const open = new Set<AbortController>();   // 还开着的框；close 时全部中止（杀 osascript，框就消失）
+  let closed = false;
   return {
+    close() {
+      closed = true;
+      for (const c of open) c.abort();
+    },
     async show(r) {
+      if (closed) return { kind: 'unavailable', why: '内核正在停止' };
       aqua ??= managerName().then((n) => n === 'Aqua', () => false);
       if (!(await aqua)) return { kind: 'unavailable', why: '当前不在图形登录会话里，弹不了框' };
       if (shapeProblem(r) !== null) return { kind: 'unavailable', why: '对话框请求不合法' };
       // argv 顺序：正文、标题、默认按钮、秒数、各按钮名。`--` 之后的内容不会被当成 osascript 的选项。
       const args = [...SCRIPT_LINES.flatMap((l) => ['-e', l]), '--', r.lines.join('\n'), r.title, r.defaultButton, String(r.timeoutSec), ...r.buttons];
+      const ctl = new AbortController();
+      open.add(ctl);
       try {
-        const { stdout } = await exec('osascript', args, { timeout: (r.timeoutSec + KILL_GRACE_SEC) * 1000 });
+        const { stdout } = await exec('osascript', args, { timeout: (r.timeoutSec + KILL_GRACE_SEC) * 1000, signal: ctl.signal });
         return parseResult(stdout, r.buttons);
       } catch (e) {
+        if (ctl.signal.aborted) return { kind: 'unavailable', why: '内核正在停止' };
         // 人取消（点了被当作系统取消键的按钮；真机实测按 Esc 对这些框没有作用，所以这里只是兜底）：osascript 以 1 退出，stderr 里是「User canceled. (-128)」。
         // 这是人的答复，不是弹不出：按「按了默认按钮」处理（所有批准框的默认按钮都是拒绝一类，ask 保证批准键不含默认按钮）。
         // 只看 stderr 字段：错误消息里带着命令行参数（正文），正文里出现这几个字不能算取消；被杀（超时）的更不算。
         if (isUserCancel(e)) return { kind: 'button', button: r.defaultButton };
         // 非 0 退出、超时被杀、找不到 osascript：原始错误里会带着命令行参数（正文），不往外传。
         return { kind: 'unavailable', why: 'osascript 没有正常结束' };
+      } finally {
+        open.delete(ctl);
       }
     },
   };
