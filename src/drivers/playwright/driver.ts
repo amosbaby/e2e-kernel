@@ -853,7 +853,7 @@ class PlaywrightInstance implements Instance, Host {
   // 拦截一致性自检（只对非缺省 provider 做）：换了浏览器内核，写策略的前提（路由对子资源生效、Service Worker 注册被禁、
   // SharedWorker 被删）不能靠假设。用一个不存在的 https 主机，全部由路由自己应答，不发任何网络请求。返回不符的项，空数组是全过。
   async conformanceCheck(): Promise<string[]> {
-    const origin = 'https://e2k-selftest.invalid';
+    const origin = 'https://e2k-selftest.localhost';
     const previous = this.handler;
     this.setRequestHandler((r) => r.url === `${origin}/`
       ? { action: 'fulfill', status: 200, contentType: 'text/html', body: '<!doctype html><title>selftest</title>' }
