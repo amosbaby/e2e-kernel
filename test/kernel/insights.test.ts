@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { main } from '../../src/cli/main.ts';
 import type { Io } from '../../src/cli/main.ts';
 import { RULES } from '../../src/insights/analyze.ts';
-import { EVENT_SPECS, EVENTS_DIR, EVENTS_FILE, parseEvent } from '../../src/insights/events.ts';
+import { EVENT_SPECS, EVENTS_DIR, EVENTS_FILE, parseEvent, readEvents } from '../../src/insights/events.ts';
 import { noFocus } from '../../src/kernel/focus.ts';
 import { startKernel } from '../../src/kernel/server.ts';
 import type { KernelHandle } from '../../src/kernel/server.ts';
@@ -53,11 +53,12 @@ interface Rig { tmp: ReturnType<typeof makeTmpHome>; fake: FakeDriver; dialog: F
 // 一个内核加它的 home。kernelEnv 不给就按本进程的环境（没设 E2K_INSIGHTS，即开）；给了就在启动那一刻放进 process.env（内核只在启动时读一次）。
 async function rig(o: { kernelInsights?: string; before?: (home: Home) => void } = {}): Promise<Rig> {
   const tmp = makeTmpHome();
+  delete tmp.env.E2K_INSIGHTS;   // 开发者的 shell 里设了也不影响：开关只由这里的参数定
   const fake = new FakeDriver({ pages: PAGES });
   const dialog = fakeDialog();
   o.before?.(tmp.home);
   const saved = process.env.E2K_INSIGHTS;
-  if (o.kernelInsights !== undefined) process.env.E2K_INSIGHTS = o.kernelInsights;
+  if (o.kernelInsights !== undefined) process.env.E2K_INSIGHTS = o.kernelInsights; else delete process.env.E2K_INSIGHTS;
   let kernel: KernelHandle;
   try {
     kernel = await startKernel({ focus: noFocus, home: tmp.home, driver: fake, dialog });
@@ -184,6 +185,19 @@ describe('E2K_INSIGHTS=off', () => {
   });
 });
 
+describe('E2K_INSIGHTS=off, the other direction', () => {
+  test('a kernel that has it off but a CLI that has it on: no session event, no advice, the CLI still records its own command events', async () => {
+    const r = await rig({ kernelInsights: 'off' });
+    const t = await script(r, r.tmp.env);
+    assert.ok(!t.closeText.includes('建议'));
+    assert.ok(!('insights' in JSON.parse(readFileSync(join(t.runDir, 'result.json'), 'utf8'))));
+    const events = readLines(r.tmp.home.root).map((l) => parseEvent(l)!);
+    assert.ok(events.length >= 8);
+    assert.deepEqual([...new Set(events.map((e) => e.kind))], ['cmd']);
+    assert.deepEqual(events.map((e) => e.exit), t.exits);
+  });
+});
+
 describe('a write that fails never changes a command', () => {
   // 每种写不进去的办法，都对着同一段会话跑一遍，退出码和输出（抹掉 id 和路径之后）逐字等于正常写入的那次。
   const BREAKS: [string, (home: string) => void][] = [
@@ -203,12 +217,13 @@ describe('a write that fails never changes a command', () => {
   });
 
   for (const [what, breakIt] of BREAKS) {
-    test(`${what}: same exit codes and same output, and the report is still written`, async () => {
-      if (process.getuid?.() === 0) return;   // root 不受权限位限制
+    test(`${what}: same exit codes and same output, and the report is still written`, async (ctx) => {
+      if (process.getuid?.() === 0) { ctx.skip('root is not stopped by permission bits'); return; }
       const base = await rig();
       const baseTrace = await script(base, base.tmp.env);
       const r = await rig({ before: (h) => { breakIt(h.root); } });
       const t = await script(r, r.tmp.env);
+      assert.deepEqual(readEvents(r.tmp.home, new Date()), []);   // 写确实没成：没有任何事件落下来
       assert.deepEqual(t.exits, EXPECTED_EXITS);
       assert.deepEqual(t.exits, baseTrace.exits);
       assert.equal(scrub(t.closeText, r.tmp.home.root), scrub(baseTrace.closeText, base.tmp.home.root));
@@ -234,8 +249,8 @@ describe('a write that fails never changes a command', () => {
     assert.ok(!t.closeText.includes('建议：') && /report\.html/.test(t.closeText));
   });
 
-  test('with the kernel not running (22) and an unwritable events directory the exit code is still 22', async () => {
-    if (process.getuid?.() === 0) return;
+  test('with the kernel not running (22) and an unwritable events directory the exit code is still 22', async (ctx) => {
+    if (process.getuid?.() === 0) { ctx.skip('root is not stopped by permission bits'); return; }
     const tmp = makeTmpHome();
     cleanups.push(() => { chmodTree(tmp.home.root); tmp.cleanup(); });
     mkdirSync(join(tmp.home.root, EVENTS_DIR), { mode: 0o700 }); chmodSync(join(tmp.home.root, EVENTS_DIR), 0o500);

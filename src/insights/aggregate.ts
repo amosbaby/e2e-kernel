@@ -63,7 +63,7 @@ export function aggregateInsights(events: readonly InsightEvent[]): Insight[] {
   if (pq >= PERSISTED_SESSIONS_MIN) {
     out.push({
       id: 'persisted-across-sessions', audience: 'agent', impact: pq * 10, evidence: { sessions: pq }, doc: `${DOC_REF}#Allowing writes on read-only hosts`,
-      text: `${pq} 场会话里有持久化查询被拦：只读下这类页面的数据常加载不出来；请人看 rules.json 的 persistedQueries（哈希只能由人加）；只读若是 open --readonly 带的，去掉它重开，来自规则的则重开仍只读`,
+      text: `${pq} 场会话里有持久化查询被拦：只读下这类页面的数据常加载不出来；请人看 rules.json 的 persistedQueries（哈希只能由人加）；只读从哪来要分清：是你自己给 open 加了 --readonly 的，去掉它重开；来自 rules.json 或人登录时的选择的，重开仍只读，请人决定改规则`,
     });
   }
   const ops = sessions.reduce((n, e) => n + num(e, 'ops'), 0);

@@ -212,6 +212,12 @@ const BYPASS: readonly [string, RegExp][] = [
 const TOUCHES_GATES = /rules\.json|放行|批准|白名单|声明|--allow|persistedQueries/;
 const LEAVES_TO_HUMAN = /请人|由人|人的一次|只能由人/;
 
+// 劝人去掉 --readonly 重开：只有分清两种来源才算数。自己加的 --readonly 去掉重开就行；来自 rules.json 或登录时的选择的，重开仍只读，要人决定。
+// 没有这个条件的「去掉它重开」是在劝 agent 靠换一个更弱的会话绕过拦截。
+const DROPS_READONLY = (t: string): boolean => /--readonly/.test(t) && /(去掉|不带|拿掉|取消)/.test(t);
+const REOPEN_TWO_CASES = (t: string): boolean => !DROPS_READONLY(t)
+  || (/你自己[^；。]*加了 --readonly/.test(t) && /(来自|出自)[^；。]*rules\.json[^；。]*重开仍只读/.test(t) && LEAVES_TO_HUMAN.test(t));
+
 describe('advice text: a fixed rule table, asserted rule by rule', () => {
   test('the session rule table and the cross-session rule set are exactly these (a new rule has to be added here on purpose)', () => {
     assert.deepEqual([...RULE_IDS].sort(), [
@@ -232,6 +238,22 @@ describe('advice text: a fixed rule table, asserted rule by rule', () => {
 
   test('no text suggests a bypass', () => {
     for (const i of allAdvice()) for (const [what, re] of BYPASS) assert.ok(!re.test(i.text), `${i.id}: suggests to ${what}: ${i.text}`);
+  });
+
+  test('advice to drop --readonly and reopen always comes with both cases: your own flag, or read-only from rules.json or a login choice, which only a person changes', () => {
+    const advice = allAdvice();
+    const dropping = advice.filter((i) => DROPS_READONLY(i.text));
+    assert.deepEqual(dropping.map((i) => i.id).sort(), ['blocked-persisted-query', 'persisted-across-sessions']);   // 取到了真的文案，不是空转
+    for (const i of advice) assert.ok(REOPEN_TWO_CASES(i.text), `${i.id}: ${i.text}`);
+  });
+
+  test('the reopen check can fail: an unconditional "drop it and reopen" is rejected, the two-case wording is accepted', () => {
+    for (const bad of ['去掉 --readonly 重开', '只读若是 open --readonly 带的，去掉它重开', '不带 --readonly 重开就能放行；要放行得由人加哈希', '去掉 --readonly 重开，来自 rules.json 的重开仍只读']) {
+      assert.ok(!REOPEN_TWO_CASES(bad), bad);
+    }
+    const good = '是你自己给 open 加了 --readonly 的，去掉它重开；来自 rules.json 或人登录时的选择的，重开仍只读，请人决定改规则';
+    assert.ok(REOPEN_TWO_CASES(good));
+    assert.ok(REOPEN_TWO_CASES('页面数据没加载出来，先看 snapshot'));   // 不提 --readonly 的文案不受影响
   });
 
   test('every text that touches allow-lists, approvals or rules.json leaves the decision to a person', () => {

@@ -68,6 +68,7 @@ function pages(): Record<string, FakePageSpec> {
 const kernelTmp = makeTmpHome();                 // 这个文件的内核用的 home
 const empty = makeTmpHome();                 // 没有内核在跑的 home
 const freshTmp = makeTmpHome();              // 给 start 用的 home
+delete kernelTmp.env.E2K_INSIGHTS;   // 开发者 shell 里设的 E2K_INSIGHTS 不影响这个文件：内核和 CLI 都按「开」起
 const env = kernelTmp.env;
 const insightsOff: NodeJS.ProcessEnv = { ...kernelTmp.env, E2K_INSIGHTS: 'off' };   // 这个 CLI 不要建议（内核那边是开的：关不关由 CLI 这一侧把建议去掉）
 const emptyEnv = empty.env;
@@ -77,7 +78,7 @@ const fake = new FakeDriver({ pages: pages() });
 let k: KernelHandle;
 
 before(async () => {
-  k = await startKernel({ focus: noFocus, home: kernelTmp.home, driver: fake, dialog: fakeDialog(choosingModeOnly('默认')) });   // 登录前问模式的框回「默认」；别的框弹不出
+  k = await startKernel({ focus: noFocus, insights: true, home: kernelTmp.home, driver: fake, dialog: fakeDialog(choosingModeOnly('默认')) });   // 登录前问模式的框回「默认」；别的框弹不出
 });
 
 after(async () => {

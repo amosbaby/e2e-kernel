@@ -114,7 +114,7 @@ export const RULES: readonly Rule[] = [
     when: (f) => f.persistedBlocked === 0 ? null : {
       evidence: { persisted: f.persistedBlocked, blocked: f.blockedTotal }, impact: f.persistedBlocked,
       text: `只带哈希的 GraphQL 持久化查询被拦了 ${f.persistedBlocked} 条（${rowsText(f.persistedRows)}）：只读下页面的数据可能没加载出来，白屏或骨架屏不一定是页面坏了；`
-        + '`--allow` 对它无效，不要为它申请；要放行得由人把哈希加进 rules.json 的 persistedQueries；只读若是 open --readonly 带的，去掉它重开，来自规则或登录时的选择则重开仍只读',
+        + '`--allow` 对它无效，不要为它申请；要放行得由人把哈希加进 rules.json 的 persistedQueries；只读从哪来要分清：是你自己给 open 加了 --readonly 的，去掉它重开；来自 rules.json 或人登录时的选择的，重开仍只读，请人决定改规则',
     },
   },
   {
