@@ -35,5 +35,5 @@ export function briefOf(r: Record<string, unknown>, runDir: string): Record<stri
 export function sessionResult(home: Home, sessionId: string, brief: boolean): Record<string, unknown> {
   const { dir, result } = readSessionResult(home, sessionId);
   const runDir = basename(dir);
-  return brief ? briefOf(result, runDir) : { runDir, ...result };
+  return brief ? briefOf(result, runDir) : { ...result, runDir };
 }
