@@ -39,7 +39,7 @@ const server = await startFixtureServer();
 const host = server.altOrigin.slice('http://'.length);
 let failed = false;
 try {
-  // The kernel's real browsers are headed (a person logs in by hand); headless is what the tests use. Both are checked.
+  // A kernel browser is headed by default and headless with `start --headless`; `login` is headed only (a person logs in by hand). Both are checked.
   for (const headless of [false, true]) {
     const userDataDir = mkdtempSync(join(tmpdir(), 'e2k-probe-'));
     try {
