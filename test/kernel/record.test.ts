@@ -482,25 +482,29 @@ test('a session that was forced read-only with --readonly keeps recording: it is
 // ---- 等停录超时：中止导航（失败关闭），不让只读主机的内容进还在录的视频和 trace ----
 
 const HOLD_TIMEOUT = '停录超时，导航被中止';
+// 页面还在主页：一个新的 step 里断言地址等于主页（导航被中止，页面没动）。
+async function assertStillHome(sm: SessionManager, session: string): Promise<void> {
+  const r = await sm.step({ session, ops: [{ op: 'assert', kind: 'url', cmp: 'eq', expected: URL_HOME }] });
+  assert.equal(r.results[0]!.outcome, 'match', 'the page is still on the home page');
+}
 const slowStopPages: Record<string, FakePageSpec> = {
   [RO_URL]: { navRequest: true },
   [URL_HOME]: { ...HOME_PAGE, elements: { e2: {}, e3: { clickNavigatesTo: RO_URL } } },
 };
 
 test('the recording cannot stop in time: a goto to a read-only host is aborted and fails (exit 11), the warning and the notice say so, and the page stays put', async () => {
-  const { sm, fake, opened, pageId } = await openWithModes('视频和 trace', {}, { pages: slowStopPages, recordHoldMs: 40 });
+  const { sm, fake, opened } = await openWithModes('视频和 trace', {}, { pages: slowStopPages, recordHoldMs: 40 });
   fake.recordFails.add('trace-stop-hang');
   const step = await sm.step({ session: opened.session, ops: [{ op: 'goto', url: RO_URL }, { op: 'snapshot' }] });
   assert.equal(step.results[0]!.outcome, 'failed');
   assert.equal(step.exit, 11);
   assert.ok(step.notices.includes(HOLD_TIMEOUT), 'the same sentence is in the step notices');
-  assert.equal(fake.calls.filter((c) => c.method === 'location').length >= 0, true);
+  await assertStillHome(sm, opened.session);
   const closed = await sm.close({ session: opened.session });
   const rec = resultOf(closed.runDir).start.record!;
   assert.deepEqual(rec.warnings.filter((w) => w === HOLD_TIMEOUT), [HOLD_TIMEOUT]);
   assert.deepEqual(closed.record?.warnings.filter((w) => w === HOLD_TIMEOUT), [HOLD_TIMEOUT]);
   assert.equal(rec.stopped?.reason, 'left-default-mode');
-  assert.equal(typeof pageId, 'string');
 });
 
 test('the recording cannot stop in time: a click that triggers the same navigation stays ok (the click happened), the navigation is aborted, and the notice and the warning say so', async () => {
@@ -510,6 +514,7 @@ test('the recording cannot stop in time: a click that triggers the same navigati
   assert.equal(step.results[0]!.outcome, 'ok');
   assert.equal(step.exit, 0);
   assert.ok(step.notices.includes(HOLD_TIMEOUT));
+  await assertStillHome(sm, opened.session);
   const closed = await sm.close({ session: opened.session });
   assert.ok(closed.record?.warnings.includes(HOLD_TIMEOUT));
   assert.ok(resultOf(closed.runDir).start.record!.warnings.includes(HOLD_TIMEOUT));
