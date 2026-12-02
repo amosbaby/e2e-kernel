@@ -244,10 +244,23 @@ test('step text output puts start time and duration after a network line; a summ
   const base = { session: 's-aaaaaa', tallies: { ok: 1, match: 0, mismatch: 0, failed: 0, notRun: 0 }, exit: 0 as const, blocked: null, next: null, writesBlocked: 0, notices: [] };
   const sum = { id: 'n1', method: 'POST', url: 'http://localhost/api', status: 201, resourceType: 'fetch', opSeq: 1, startMs: 120, durationMs: 35, pagePath: '/p' };
   const out = formatStep({ ...base, results: [{ index: 0, op: 'network', outcome: 'ok', seq: 2, ms: 1, atMs: 9, output: [sum, { ...sum, id: 'n2', status: null, durationMs: null }] }] });
-  assert.deepEqual(out.split('\n').slice(2), ['  POST 201 http://localhost/api fetch +120ms 35ms', '  POST - http://localhost/api fetch +120ms -']);
+  assert.deepEqual(out.split('\n').slice(2), ['  POST 201 http://localhost/api fetch +120ms 35ms page=/p', '  POST - http://localhost/api fetch +120ms - page=/p']);
   const { id, method, url, status, resourceType } = sum;
   const old = formatStep({ ...base, results: [{ index: 0, op: 'network', outcome: 'ok', seq: 2, ms: 1, atMs: 9, output: [{ id, method, url, status, resourceType }] as never }] });
   assert.equal(old.split('\n')[2], '  POST 201 http://localhost/api fetch');
+});
+
+test('step text output prints the page path and the variable names with their types for a network line; neither when absent, escaped like other fields', () => {
+  const base = { session: 's-aaaaaa', tallies: { ok: 1, match: 0, mismatch: 0, failed: 0, notRun: 0 }, exit: 0 as const, blocked: null, next: null, writesBlocked: 0, notices: [] };
+  const sum = { id: 'n1', method: 'POST', url: 'http://localhost/api', status: 200, resourceType: 'fetch', opSeq: 1, startMs: 5, durationMs: 7, pagePath: '/orders', vars: { id: 'str', limit: 'num' } as Record<string, string> };
+  const none = { ...sum, id: 'n2', pagePath: null, vars: undefined };
+  const evil = { ...sum, id: 'n3', pagePath: '/a\nb', vars: { 'x\ny': 'obj' } };
+  const out = formatStep({ ...base, results: [{ index: 0, op: 'network', outcome: 'ok', seq: 2, ms: 1, atMs: 9, output: [sum, none, evil] as never }] });
+  assert.deepEqual(out.split('\n').slice(2), [
+    '  POST 200 http://localhost/api fetch +5ms 7ms page=/orders vars=id:str,limit:num',
+    '  POST 200 http://localhost/api fetch +5ms 7ms',
+    '  POST 200 http://localhost/api fetch +5ms 7ms page=/a\\nb vars=x\\ny:obj',
+  ]);
 });
 
 test('open on a broken rules file is refused with exit 2 and a pointer to rule list; fixing the file lets it through', async () => {
@@ -2074,6 +2087,14 @@ describe('result', () => {
     assert.equal(j.runDir, '20260101-000000-s-abc124');
     assert.equal((j.actions as unknown[]).length, 3);
     assert.ok('declarations' in j && 'findings' in j);
+  });
+
+  test('a result.json that has its own runDir key cannot replace the computed directory name', async () => {
+    putRun('s-abc12e', '20260101-000000', resultFor('s-abc12e', { runDir: '/elsewhere/not-this' }));
+    const t = io({ env });
+    assert.equal(await main(['result', 's-abc12e', '--json'], t), 0, t.errText());
+    assert.equal(jsonOf(t).runDir, '20260101-000000-s-abc12e');
+    assert.equal(t.outText().includes('/elsewhere'), false);
   });
 
   test('a session id used by two runs gives the newest one, and runDir names that directory', async () => {

@@ -57,12 +57,23 @@ function requestTiming(x: RequestSummary): string {
   return ` +${x.startMs}ms ${typeof x.durationMs === 'number' ? `${x.durationMs}ms` : '-'}`;
 }
 
+// 请求发出的页面路径和写请求的变量名:类型（无值）：有才打，都过 inline（已脱敏，但不能让换行冒充下一行）。老内核的摘要没有它们。
+function requestExtras(x: RequestSummary): string {
+  let s = '';
+  if (typeof x.pagePath === 'string') s += ` page=${inline(x.pagePath)}`;
+  if (x.vars !== undefined && x.vars !== null) {
+    const pairs = Object.entries(x.vars).map(([k, t]) => `${inline(k)}:${inline(t)}`);
+    if (pairs.length > 0) s += ` vars=${pairs.join(',')}`;
+  }
+  return s;
+}
+
 function outputText(output: NonNullable<OpResult['output']>): string {
   if (typeof output === 'string') return indent(output);
   if (output.length === 0) return '  （无）';
   return output.map((x) => ('level' in x
     ? `  [${inline(x.level)}] ${inline(x.text)}`
-    : `  ${inline(x.method)} ${x.status ?? '-'} ${inline(x.url)} ${inline(x.resourceType)}${requestTiming(x)}`)).join('\n');
+    : `  ${inline(x.method)} ${x.status ?? '-'} ${inline(x.url)} ${inline(x.resourceType)}${requestTiming(x)}${requestExtras(x)}`)).join('\n');
 }
 
 function opLine(r: OpResult): string {
