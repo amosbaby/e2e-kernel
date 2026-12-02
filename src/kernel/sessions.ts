@@ -267,6 +267,11 @@ function frozenNow(s: Session): Freeze | null {
 }
 
 // 关停开始以后，所有入口一律拒绝。
+// 只有录制键会被认领（claim）：别的闸门的键得到 busy 是内核自己的 bug，不放行。
+function busyOutsideRecord(): E2kError {
+  return new E2kError('internal', '批准的答复被认领了，但这个闸门不认领');
+}
+
 function stopping(): E2kError {
   return new E2kError('busy', '内核正在关停', '等内核重新启动后再试');
 }
@@ -408,27 +413,37 @@ export class SessionManager {
     const mode: Mode = forced ? 'readonly' : hostMode === 'denied' && grant.host !== null ? 'readonly' : hostMode;
     // 浏览器启动和开页会抢前台：启动之前先记下用户在用的应用，开完再还（失败时也还：浏览器可能已经起来抢过了）。
     // 开始或结束时任一刻有登录窗口开着就不还：那是人要操作的窗口。
+    // 录制键在 gateRecord 里已经被认领（和闸门同一个同步段）：从这里到占实例成功（forget）之间任何一处抛错（pin 的 busy、实例启动失败、
+    // 内核关停、占 trace 失败）都放回（release），不能让它永远卡在「已认领」。
+    let heldKey = record === null ? null : record.key;
     const loginOpenAtStart = this.loginActive();
     const token = await this.safeCapture();
-    const slot = this.pin(profile);
+    let slot: InstanceSlot | null = null;
     let claimed: Instance | null = null;
     try {
+      slot = this.pin(profile);
       const instance = await this.acquireInstance(profile, slot);
       if (record !== null && record.level === 'trace') {
-        this.claimTrace(instance, slot);   // 占不到就 busy，批准的答复留着（5 分钟内），人腾出实例后原样重试不用再点
+        this.claimTrace(instance, slot);   // 占不到就 busy，批准的答复放回（5 分钟内有效），人腾出实例后原样重试不用再点
         claimed = instance;
       } else if (this.tracing.has(instance)) {
         throw tracingBusy();
       }
-      if (record !== null) this.deps.approvals.forget(record.key);
+      if (record !== null) {
+        this.deps.approvals.forget(record.key);   // 占实例成功：答复用掉了，之后 openOn 抛错不再涉及这个键
+        heldKey = null;
+      }
       try {
         return await this.openOn(instance, p, { host, mode, forced, profile, group: ref.group, borrowed, grant, record: record === null ? null : record.level });
       } catch (e) {
         if (claimed !== null) this.tracing.delete(claimed);   // 会话没建成：放掉独占（建成了由收尾放）
         throw e;
       }
+    } catch (e) {
+      if (heldKey !== null) this.deps.approvals.release(heldKey);
+      throw e;
     } finally {
-      this.unpin(slot);
+      if (slot !== null) this.unpin(slot);
       if (!loginOpenAtStart && !this.loginActive()) await this.safeRestore(token);
     }
   }
@@ -469,6 +484,8 @@ export class SessionManager {
       case 'denied':
         if (asked.cooling) throw new E2kError('usage', '刚被人拒过，过一会儿再试', '等一分钟再试');
         throw new E2kError('usage', '人拒绝了打开这个不允许的域名', '内核重启前同一个请求不会再问');
+      case 'busy':
+        throw busyOutsideRecord();
       case 'unavailable':
         throw new E2kError('needs-human', `要打开不允许的域名但弹不出批准框：${asked.why}`, '在有桌面的终端里起内核');
       case 'approved':
@@ -498,6 +515,8 @@ export class SessionManager {
       case 'denied':
         if (asked.cooling) throw new E2kError('usage', '刚被人拒过，过一会儿再试', '等一分钟再试');
         throw new E2kError('usage', '人拒绝了借用这个含不允许的域名的组', '内核重启前同一个请求不会再问');
+      case 'busy':
+        throw busyOutsideRecord();
       case 'unavailable':
         throw new E2kError('needs-human', `要借用含不允许的域名的组但弹不出批准框：${asked.why}`, '在有桌面的终端里起内核');
       case 'approved':
@@ -507,7 +526,8 @@ export class SessionManager {
   }
 
   // open --record 的闸门：每次都要人点，并由人选范围（只录视频 / 视频加 trace）；agent 批准不了。答复的键绑定会话名、profile、主机、是否 --readonly，批准后 5 分钟没用掉就作废。
-  // 这里不 forget：调用方等占实例成功后再 forget（占不到时人不用再点一次）。
+  // 批准后同一个同步段里认领（R10）：答复一次只能让一个 open 用，别的 open 在它结束前得到 busy。
+  // 这里不 forget：调用方等占实例成功后再 forget；中途失败就 release（占不到时人不用再点一次）。
   private gateRecord(p: OpenParams, host: string, profile: string): { key: string; level: RecordLevel } {
     const { approvals } = this.deps;
     const name = p.name ?? DEFAULT_NAME;
@@ -531,10 +551,15 @@ export class SessionManager {
         throw new E2kError('usage', '人拒绝了录制', '内核重启前同一个请求不会再问；不加 --record 就不录');
       case 'unavailable':
         throw new E2kError('needs-human', `要录制但弹不出批准框：${asked.why}`, '在有桌面的终端里起内核');
-      case 'approved':
-        if (asked.button === '只录视频') return { key, level: 'video' };
-        if (asked.button === '视频和 trace') return { key, level: 'trace' };
-        throw new E2kError('internal', '录制的答复对不上');   // 不录
+      case 'busy':
+        throw new E2kError('busy', '同一个录制批准正在被另一个 open 使用', '等它结束后原样重试');
+      case 'approved': {
+        const level: RecordLevel | null = asked.button === '只录视频' ? 'video' : asked.button === '视频和 trace' ? 'trace' : null;
+        if (level === null) throw new E2kError('internal', '录制的答复对不上');   // 不录
+        // 刚问到 approved，同一个同步段里认领不到只能是内核自己的 bug；不放行。
+        if (!approvals.claim(key)) throw new E2kError('internal', '录制的答复认领不了');
+        return { key, level };
+      }
     }
   }
 
@@ -859,6 +884,8 @@ export class SessionManager {
         if (asked.cooling) return { ...none, error: new E2kError('usage', '刚被人拒过，过一会儿再试', '换成别的声明，或等一分钟再试；内核重启前被拒的同一组声明不会再问') };
         this.deniedWrites.add(denyKey);
         return { ...none, error: refused };
+      case 'busy':
+        return { ...none, error: busyOutsideRecord() };
       case 'unavailable':
         return { ...none, error: new E2kError('needs-human', `要放行写请求但弹不出批准框：${asked.why}`, '在有桌面的终端里起内核') };
       case 'approved':
@@ -899,6 +926,8 @@ export class SessionManager {
       case 'denied':
         if (asked.cooling) return { ...none, error: new E2kError('usage', '刚被人拒过，过一会儿再试', '等一分钟再试') };
         return { ...none, error: new E2kError('usage', '人拒绝了这些放行声明', '这个会话里同一组声明不会再问；要放行请换成别的声明') };
+      case 'busy':
+        return { ...none, error: busyOutsideRecord() };
       case 'unavailable':
         return { ...none, error: new E2kError('needs-human', `要放行写请求但弹不出批准框：${asked.why}`, '在有桌面的终端里起内核') };
       case 'approved':
@@ -1019,6 +1048,8 @@ export class SessionManager {
           }
           throw new E2kError('usage', '人拒绝了这次规则改动；按上一次批准的规则，新的 open 和 login 也不开',
             '把 rules.json 改回去或改成别的再试；内核重启前同一份改动不会再问');
+        case 'busy':
+          throw busyOutsideRecord();
         case 'unavailable':
           throw new E2kError('needs-human', `规则改了但弹不出批准框：${asked.why}`, '在有桌面的终端里起内核');
         case 'approved': {
@@ -1086,7 +1117,8 @@ export class SessionManager {
     }
     // `__proto__` 作键写不进批准记录（读回来会被当成坏文件）。
     if (host === '__proto__') throw new E2kError('usage', '这个主机名不能用', '换成别的地址');
-    const refused = (asked: Extract<ApprovalState, { status: 'denied' | 'unavailable' }>): never => {
+    const refused = (asked: Extract<ApprovalState, { status: 'denied' | 'unavailable' | 'busy' }>): never => {
+      if (asked.status === 'busy') throw busyOutsideRecord();
       if (asked.status === 'unavailable') throw new E2kError('needs-human', `要在新域名上登录但弹不出确认框：${asked.why}`, '在有桌面的终端里起内核');
       if (asked.cooling) throw new E2kError('usage', '刚被人拒过，过一会儿再试', '等一分钟再试，或换一个已列进规则的域名');
       throw new E2kError('usage', '人取消了这次登录', '内核重启前同一个域名不会再问；要登录请重启内核再试，或把它列进 rules.json');
@@ -1145,6 +1177,8 @@ export class SessionManager {
       case 'denied':
         if (asked.cooling) throw new E2kError('usage', '刚被人拒过，过一会儿再试', '等一分钟再试');
         throw new E2kError('usage', '人拒绝了在这个不允许的域名上登录', '内核重启前同一个请求不会再问');
+      case 'busy':
+        throw busyOutsideRecord();
       case 'unavailable':
         throw new E2kError('needs-human', `要在不允许的域名上登录但弹不出批准框：${asked.why}`, '在有桌面的终端里起内核');
       case 'approved':

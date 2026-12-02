@@ -454,6 +454,66 @@ test('an approved entry past its ttl is asked again; one within it is still appr
   assert.deepEqual(a.ask('plain', 'rules', req(), APPROVE), { status: 'approved', button: '允许' });   // 没给 ttl 的不过期
 });
 
+test('claim: only an approved, unexpired key can be claimed; a claimed key asks as busy and does not show a second box', async () => {
+  const c = clock();
+  const m = manualDialog();
+  const a = new Approvals(m.dialog, () => {}, { now: c.now });
+  assert.equal(a.claim('none'), false, 'nothing to claim');
+  a.ask('k', 'record', req(), APPROVE, { ttlMs: 1000 });
+  assert.equal(a.claim('k'), false, 'still on screen');
+  await m.release({ kind: 'button', button: '允许' });
+  assert.equal(a.claim('k'), true);
+  assert.equal(a.stateOf('k'), 'claimed');
+  assert.equal(a.claim('k'), false, 'a second claim loses');
+  for (let i = 0; i < 2; i++) assert.deepEqual(a.ask('k', 'record', req(), APPROVE, { ttlMs: 1000 }), { status: 'busy' });
+  c.advance(10_000);
+  assert.deepEqual(a.ask('k', 'record', req(), APPROVE, { ttlMs: 1000 }), { status: 'busy' }, 'a claimed key does not expire under its holder');
+  assert.equal(m.seen.length, 1);
+});
+
+test('claim: an approval past its ttl cannot be claimed', async () => {
+  const c = clock();
+  const m = manualDialog();
+  const a = new Approvals(m.dialog, () => {}, { now: c.now });
+  a.ask('k', 'record', req(), APPROVE, { ttlMs: 1000 });
+  await m.release({ kind: 'button', button: '允许' });
+  c.advance(1001);
+  assert.equal(a.claim('k'), false);
+  assert.equal(a.stateOf('k'), 'approved');
+});
+
+test('release: a claimed key is approved again with the same answer and the same expiry; forget on a claimed key drops it; release of anything else does nothing', async () => {
+  const c = clock();
+  const m = manualDialog();
+  const a = new Approvals(m.dialog, () => {}, { now: c.now });
+  a.ask('k', 'record', req(), APPROVE, { ttlMs: 1000 });
+  await m.release({ kind: 'button', button: '允许' });
+  c.advance(600);
+  assert.equal(a.claim('k'), true);
+  c.advance(300);
+  a.release('k');
+  assert.deepEqual(a.ask('k', 'record', req(), APPROVE, { ttlMs: 1000 }), { status: 'approved', button: '允许' });
+  c.advance(101);   // 从人点下去算 1001 ms：release 不重新计时
+  assert.equal(a.ask('k', 'record', req(), APPROVE, { ttlMs: 1000 }).status, 'pending');
+  a.release('k'); a.release('nope');   // 弹着的、不存在的：不动
+  assert.equal(a.stateOf('k'), 'showing');
+  await m.release({ kind: 'button', button: '允许' });
+  assert.equal(a.claim('k'), true);
+  a.forget('k');
+  assert.equal(a.stateOf('k'), undefined);
+  assert.equal(m.seen.length, 2);
+});
+
+test('forgetApproved leaves a claimed key alone', async () => {
+  const m = manualDialog();
+  const a = new Approvals(m.dialog, () => {}, { now: clock().now });
+  a.ask('rules:1', 'rules', req(), APPROVE);
+  await m.release({ kind: 'button', button: '允许' });
+  assert.equal(a.claim('rules:1'), true);
+  a.forgetApproved((k) => k.startsWith('rules:'));
+  assert.equal(a.stateOf('rules:1'), 'claimed');
+});
+
 test('a denied entry does not expire with the ttl', async () => {
   const c = clock();
   const m = manualDialog();

@@ -134,11 +134,13 @@ export type ApprovalState =
   | { status: 'approved'; button: string }
   | { status: 'denied'; cooling: boolean }
   | { status: 'pending'; id: string }
-  | { status: 'unavailable'; why: string };
+  | { status: 'unavailable'; why: string }
+  // 键被另一个调用认领着（claim）：只有录制键会被认领，别的闸门遇到它按 internal 处理。
+  | { status: 'busy' };
 
 interface Entry {
   id: string; kind: ApprovalKind; req: DialogRequest; approveButtons: string[];
-  state: 'queued' | 'showing' | 'approved' | 'denied';
+  state: 'queued' | 'showing' | 'approved' | 'claimed' | 'denied';
   button?: string;
   ttlMs?: number;        // 批准后有效多久：超过还没被 forget 的，下一次同键的 ask 当作没有，重新排队
   approvedAt?: number;
@@ -186,6 +188,7 @@ export class Approvals {
     }
     if (have !== undefined) {
       if (have.state === 'approved') return { status: 'approved', button: have.button ?? '' };
+      if (have.state === 'claimed') return { status: 'busy' };
       if (have.state === 'denied') {
         return { status: 'denied', cooling: false };   // 被拒的请求一直记到 forget 或内核重启，不再问
       } else {
@@ -204,8 +207,24 @@ export class Approvals {
   }
 
   // 只读：这个键现在的状态（没有这个键是 undefined）。调用方用它发现自己问过的框已经被拒了，不改变任何状态。
-  stateOf(key: string): 'queued' | 'showing' | 'approved' | 'denied' | undefined {
+  stateOf(key: string): 'queued' | 'showing' | 'approved' | 'claimed' | 'denied' | undefined {
     return this.entries.get(key)?.state;
+  }
+
+  // 认领一个已批准、没过期的答复（同步）：成功后这个键被占着，别的 ask 得到 busy，直到 release 或 forget。
+  // 为了让「只点一次」只能开成一场：调用方在 ask 看到 approved 的同一个同步段里认领。过期的、没批准的、已被认领的都返回 false。
+  claim(key: string): boolean {
+    const e = this.entries.get(key);
+    if (e === undefined || e.state !== 'approved') return false;
+    if (e.ttlMs !== undefined && e.approvedAt !== undefined && this.now() - e.approvedAt > e.ttlMs) return false;
+    e.state = 'claimed';
+    return true;
+  }
+
+  // 认领的人没用成：答复原样放回（批准时刻不变，有效期照原来的算）。不是认领中的键不动。
+  release(key: string): void {
+    const e = this.entries.get(key);
+    if (e !== undefined && e.state === 'claimed') e.state = 'approved';
   }
 
   // 调用方把批准的结果落盘之后调：之后同一个键重新来问就是一件新事。

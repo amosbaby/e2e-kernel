@@ -33,20 +33,21 @@ afterEach(async () => {
 
 type Answer = '只录视频' | '视频和 trace' | '拒绝' | 'hold';
 
-function setup(answer: Answer, o: { modes?: ModeResolver } = {}) {
+function setup(answer: Answer, o: { modes?: ModeResolver; launchDelayMs?: number } = {}) {
   const tmp = makeTmpHome();
-  const fake = new FakeDriver({ pages: { [URL_HOME]: HOME_PAGE, 'http://localhost:5173/down': { gotoFailWith: 'timeout' } } });
+  const fake = new FakeDriver({ pages: { [URL_HOME]: HOME_PAGE, 'http://localhost:5173/down': { gotoFailWith: 'timeout' } }, ...(o.launchDelayMs === undefined ? {} : { launchDelayMs: o.launchDelayMs }) });
   const dialog = fakeDialog((r: DialogRequest): DialogResult | Promise<DialogResult> => {
     if (!r.title.includes(RECORD_TITLE)) return { kind: 'unavailable', why: 'unexpected box' };
     return answer === 'hold' ? new Promise<DialogResult>(() => {}) : { kind: 'button', button: answer };
   });
+  const approvals = new Approvals(dialog, () => {});
   const sm = new SessionManager({
     driver: fake, home: tmp.home, modes: o.modes ?? defaultOnlyResolver, policy: allowAllPolicy,
     idleMs: 15 * 60_000, keepRuns: 20, now: () => new Date(), kernelVersion: '0.1.0', log: () => {},
-    approvals: new Approvals(dialog, () => {}), store: ApprovalStore.open(tmp.home.approvalsFile, () => {}), focus: noFocus,
+    approvals, store: ApprovalStore.open(tmp.home.approvalsFile, () => {}), focus: noFocus,
   });
   cleanups.push(async () => { await sm.shutdown(); tmp.cleanup(); });
-  return { sm, fake, dialog, home: tmp.home };
+  return { sm, fake, dialog, home: tmp.home, approvals };
 }
 
 const settle = (): Promise<void> => sleep(5);
@@ -246,6 +247,109 @@ test('an open that fails after recording started leaves no run dir behind and do
   assert.equal(instanceOf(fake).traceOn, false);
   const ok = await openRecorded(sm, { name: 'fine' });
   assert.equal(ok.record?.trace, 'trace.zip');
+});
+
+// ---- R10：批准的答复在第一个 await 之前被认领；任何一条失败路径都放回或丢掉，不留在「已认领」 ----
+
+const BUSY_MESSAGE = '同一个录制批准正在被另一个 open 使用';
+const isRecordBusy = (e: unknown): boolean => e instanceof E2kError && e.code === 'busy' && e.message === BUSY_MESSAGE && e.next === '等它结束后原样重试';
+// 待批表里录制键现在的状态（私有表只读一眼：测试要看的正是「没卡在已认领」）。
+const recordStates = (approvals: Approvals): string[] =>
+  [...(approvals as unknown as { entries: Map<string, { state: string }> }).entries].filter(([k]) => k.startsWith('record:')).map(([, e]) => e.state);
+
+test('two concurrent identical open --record after one click: exactly one session opens, the other is busy with the fixed message', async () => {
+  const { sm, dialog } = setup('只录视频');
+  const params = { url: URL_HOME, record: true };
+  await assert.rejects(sm.open(params), isCode('wait-approval'));
+  await settle();
+  const settled = await Promise.allSettled([sm.open(params), sm.open(params)]);
+  assert.deepEqual(settled.map((x) => x.status).sort(), ['fulfilled', 'rejected']);
+  const bad = settled.find((x) => x.status === 'rejected') as PromiseRejectedResult;
+  assert.ok(isRecordBusy(bad.reason), 'the loser gets the R10 busy error');
+  assert.equal(sm.list().length, 1);
+  assert.equal(dialog.requests.length, 1, 'one click, one box');
+});
+
+test('when the claimant fails (the browser does not start) the loser is busy, and the next retry needs no second click', async () => {
+  const { sm, fake, dialog, approvals } = setup('只录视频');
+  const params = { url: URL_HOME, record: true };
+  await assert.rejects(sm.open(params), isCode('wait-approval'));
+  await settle();
+  const realLaunch = fake.launch.bind(fake);
+  let first = true;
+  fake.launch = async (...a: Parameters<typeof realLaunch>) => {
+    await sleep(5);
+    if (first) { first = false; throw new Error('launch failed'); }
+    return realLaunch(...a);
+  };
+  const settled = await Promise.allSettled([sm.open(params), sm.open(params)]);
+  assert.ok(settled.every((x) => x.status === 'rejected'));
+  const reasons = settled.map((x) => (x as PromiseRejectedResult).reason);
+  assert.ok(reasons.some(isRecordBusy), 'one of them lost the claim');
+  assert.ok(reasons.some((e) => !isRecordBusy(e)), 'the other one failed on the launch');
+  assert.deepEqual(recordStates(approvals), ['approved'], 'released, not stuck as claimed');
+  const rec = await sm.open(params);
+  assert.equal(rec.record?.level, 'video');
+  assert.equal(dialog.requests.length, 1, 'the person is not asked a second time');
+});
+
+test('a failed instance start releases the key: the retry opens without a new box', async () => {
+  const { sm, fake, dialog, approvals } = setup('只录视频');
+  const params = { url: URL_HOME, record: true };
+  await assert.rejects(sm.open(params), isCode('wait-approval'));
+  await settle();
+  const realLaunch = fake.launch.bind(fake);
+  fake.launch = async () => { throw new Error('launch failed'); };
+  await assert.rejects(sm.open(params), (e: unknown) => !isRecordBusy(e));
+  assert.deepEqual(recordStates(approvals), ['approved']);
+  fake.launch = realLaunch;
+  assert.equal((await sm.open(params)).record?.level, 'video');
+  assert.equal(dialog.requests.length, 1);
+});
+
+test('a kernel shutdown while an open --record is waiting for its instance throws, and the key is released', async () => {
+  const { sm, approvals } = setup('只录视频', { launchDelayMs: 20 });
+  const params = { url: URL_HOME, record: true };
+  await assert.rejects(sm.open(params), isCode('wait-approval'));
+  await settle();
+  const opening = sm.open(params);
+  assert.deepEqual(recordStates(approvals), ['claimed'], 'claimed in the same synchronous stretch as the gate');
+  const stopped = sm.shutdown();
+  await assert.rejects(opening);
+  await stopped;
+  assert.deepEqual(recordStates(approvals), ['approved'], 'not stuck as claimed');
+});
+
+test('too many profiles running (pin throws busy): the key is released', async () => {
+  const { sm, approvals } = setup('只录视频');
+  const params = { url: URL_HOME, record: true, profile: 'default/rec' };
+  await assert.rejects(sm.open(params), isCode('wait-approval'));
+  await settle();
+  const keep: string[] = [];
+  for (let i = 0; i < 4; i++) keep.push((await sm.open({ url: URL_HOME, name: `n${i}`, profile: `default/s${i}` })).session);
+  await assert.rejects(sm.open(params), (e: unknown) => e instanceof E2kError && e.code === 'busy' && !isRecordBusy(e));
+  assert.deepEqual(recordStates(approvals), ['approved']);
+  for (const k of keep) await sm.close({ session: k });
+  assert.equal((await sm.open(params)).record?.level, 'video');
+});
+
+test('once the instance is taken the answer is dropped: a failing openOn leaves nothing behind (not claimed, not approved)', async () => {
+  const { sm, approvals } = setup('视频和 trace');
+  const params = { url: 'http://localhost:5173/down', record: true, name: 'doomed' };
+  await assert.rejects(sm.open(params), isCode('wait-approval'));
+  await settle();
+  await assert.rejects(sm.open(params), (e: E2kError) => e.code === 'action-failed');
+  assert.deepEqual(recordStates(approvals), []);
+});
+
+test('a trace request that loses the instance claim (busy) hands the answer back approved', async () => {
+  const { sm, approvals } = setup('视频和 trace');
+  const other = await sm.open({ url: URL_HOME, name: 'other' });
+  await assert.rejects(sm.open({ url: URL_HOME, record: true }), isCode('wait-approval'));
+  await settle();
+  await assert.rejects(sm.open({ url: URL_HOME, record: true }), (e: E2kError) => e.code === 'busy' && /独占/.test(e.message));
+  assert.deepEqual(recordStates(approvals), ['approved']);
+  await sm.close({ session: other.session });
 });
 
 // ---- 录制期间页面离开默认模式：停录、保留已录的、写明原因 ----

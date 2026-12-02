@@ -250,6 +250,7 @@ agent 面    CLI（主）      薄 MCP 壳      使用说明（一份短文档�
 - **`eval` 的记录**：源码不进记录，只记 `jsHash`（`sha256:` 加十六进制前 16 位，不加盐）；返回值整体脱敏后截到 1000 字符进记录（`output`）。页面（任一 frame）有密码类字段、或探测不出时不记返回值，改记 `outputOmitted: true`（失败关闭；`eval` 跑前跑后各探一次）；给 agent 的回应不受影响。`eval` 抛错时回应照给（脱敏过）的错误消息，记录只写固定文字并保留 `jsHash`（错误消息可能带着页面值或源码片段）；跑前跑后两次探测拿到的 frame 地址不一致（跑的时候页面换了文档）也按探不出处理。
 - **录制（`open --record`，`sessions.ts` 的 `gateRecord` / `claimTrace` / `startRecording` / `stopRecording`）**：默认关，要人批准才开，agent 批准不了。技术路径：视频是 `page.screencast`（Playwright 自带编码器，只录会话主页面，弹窗不录），trace 是 `context.tracing`（只要截图和网络，不要 DOM 快照和源码）；两者都经 pipe + `connectOverCDP` 实测可用（playwright-chromium、ego lite）。敏感内容的策略（保守，宁可多问）：
   - **每次一道人批的框**（`record:` 键，绑会话名、profile、主机、是否 `--readonly`，批准 5 分钟内没用掉就作废），按钮 `拒绝` / `只录视频` / `视频和 trace`，范围由人选；框里写明 trace 的请求头含 cookie 和令牌。
+  - **批准的答复被认领（R10）**：`gateRecord` 在同一个同步段里（第一个 await 之前）把已批准的答复 `claim` 下来，一次点击只能放行一个 `open --record`；被认领期间同键再来（`Approvals.ask` 回 `busy`）得到 busy（`同一个录制批准正在被另一个 open 使用`，退出码 2）。认领之后到占实例成功之间，任何一处抛错（`pin` 的 busy、实例启动失败、内核关停、trace 占不到）都 `release` 放回，有效期仍从人点下去算；占实例成功就 `forget`，之后 `openOn` 失败要重新问。只有录制键会被认领，其余闸门遇到 `busy` 按 internal 处理。
   - **只用在默认模式的域名上**：只读、不允许的域名往往是要紧的环境，`--record` 在它们上面直接 usage，不弹框；借用含不允许的域名的组同样拒绝。
   - **MCP 不开放**：`open` 工具没有 `record` 参数，由跑 CLI 的人显式给。
   - **trace 是 context 级的**，会录进这个实例上所有会话的页，所以 `视频和 trace` 要独占实例（实例上没有别的会话、登录页、在开的调用），录的期间别的 `open`、`login` 都是 busy；占不到 busy 但批准的答复留着。只录视频不占。
