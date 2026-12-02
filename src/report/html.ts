@@ -112,6 +112,20 @@ function stepRow(a: ActionRecord): string {
     + `<td class="outcome">${outcomeText(a.outcome)}</td><td>${detailCell(a)}</td><td>${shotCell(a)}</td></tr>`;
 }
 
+// GraphQL 摘要（R19）：operation 名和哈希前缀。读回来的老 result.json 没有 gql，或形状不对：当没有（不抛错）。
+function gqlCell(w: WriteRecord): string {
+  const g: unknown = w.gql;
+  if (g === null || typeof g !== 'object' || Array.isArray(g)) return '';
+  const { names, hashes8 } = g as Record<string, unknown>;
+  const list = (v: unknown): string[] => (Array.isArray(v) ? v.map((x) => page(x)) : []);
+  const parts: string[] = [];
+  const n = list(names);
+  const h = list(hashes8);
+  if (n.length > 0) parts.push(`operation <code>${n.join('</code>, <code>')}</code>`);
+  if (h.length > 0) parts.push(`持久化查询哈希前缀 <code>${h.join('</code>, <code>')}</code>`);
+  return parts.length === 0 ? '' : ` ${parts.join(' ')}`;
+}
+
 function writeItem(w: WriteRecord): string {
   const status = w.failed ? '失败' : w.status === null ? '无状态码' : String(w.status);
   const flag = w.targetMode === 'default' ? '' : ` <strong class="flag">非默认模式域名（${Object.hasOwn(TARGET_MODE_TEXT, w.targetMode) ? escapeHtml(TARGET_MODE_TEXT[w.targetMode]!) : own(w.targetMode)}）</strong>`;
@@ -119,7 +133,7 @@ function writeItem(w: WriteRecord): string {
     : w.body === null ? '' : `<br>请求体 <code>${pageBody(w.body)}</code>`;
   // 放行依据：只有靠组级白名单放行的写才有；报告也可能从磁盘上读回来，不认识的值落到「未知」。
   const by = w.allowedBy === undefined ? '' : ` 放行依据 ${escapeHtml(Object.hasOwn(ALLOWED_BY_TEXT, w.allowedBy) ? ALLOWED_BY_TEXT[w.allowedBy] : '未知')}`;
-  return `<li><code>${page(w.method)} ${pageUrl(w.url)}</code> 时间 ${own(w.at)} 状态码 ${own(status)}${by}${flag}${body}</li>`;
+  return `<li><code>${page(w.method)} ${pageUrl(w.url)}</code> 时间 ${own(w.at)} 状态码 ${own(status)}${by}${gqlCell(w)}${flag}${body}</li>`;
 }
 
 // 汇总表：只有主机名、方法、GraphQL 类型和计数，不带路径和请求体；不含未归属的写。

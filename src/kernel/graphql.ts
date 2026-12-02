@@ -1,6 +1,8 @@
 // 写请求里的 GraphQL 分类：`graphqlKind` 只给报告分组；拦截只用 `isStrictQuery`（和 `isPersistedOnly`，它只决定拦截的原因）。输入是驱动给的原始请求体（已被截到 MAX_BODY 字节）。
 // 原则：拿不准一律给 'unknown'，绝不把拿不准的判成 'query'；返回值只是这四个词或 null，不带体里的任何内容。
 
+import { redactText, safely } from '../shared/redact.ts';
+
 export type GraphqlKind = 'query' | 'mutation' | 'subscription' | 'unknown';
 
 // 驱动先按字节把请求体截到 64 KB、再按 utf8 解码（解码后的字节数不会比截断前少）。
@@ -506,4 +508,60 @@ export function operationsAre(body: string | null, operation: string): boolean {
   if (hasRepeatedKey(body)) return false;
   const items = Array.isArray(value) ? value : [value];
   return items.length > 0 && items.every((o) => isRecord(o) && o.operationName === operation);
+}
+
+// ---- 写记录里的 GraphQL 摘要（R19） ----
+
+// names：operationName（过 redactText）；kinds：各项的类别加上整体的 graphqlKind（去重，按出现顺序）；
+// hashes8：只带哈希的持久化查询的哈希前 8 位（小写十六进制）；varNames：variables 的键名。
+// 只有名字、类别和 8 位哈希前缀，体里别的任何内容都不进来；值一律不看。
+export interface GqlSummary { names: string[]; kinds: GraphqlKind[]; hashes8: string[]; varNames: string[] }
+
+const SUMMARY_BODY_CHARS = 64 * 1024;   // 只看前 64 KiB（字符数不会比字节数多，不会多看）
+const SUMMARY_MAX_ITEMS = 20;
+const SUMMARY_MAX_TEXT = 64;
+const SUMMARY_REDACT_INPUT = 1000;      // 脱敏前先截：超出的部分反正会被截掉，不让超长的串去过脱敏规则
+
+function addUnique<T>(list: T[], v: T): void {
+  if (list.length < SUMMARY_MAX_ITEMS && !list.includes(v)) list.push(v);
+}
+
+// 先脱敏再截断：从串的中间被截成两半的 token 不会漏过脱敏。出错给固定标记。
+function summaryName(raw: string): string {
+  return safely(() => redactText(raw.slice(0, SUMMARY_REDACT_INPUT))).slice(0, SUMMARY_MAX_TEXT);
+}
+
+// 不是 GraphQL（graphqlKind 为 null）给 null。只读，不影响任何拦截判断；分类沿用 graphqlKind 和 ofOperation 的结果。
+export function gqlSummary(body: string | null, contentType: string | null, url: string): GqlSummary | null {
+  const overall = graphqlKind(body, contentType, url);
+  if (overall === null) return null;
+  const out: GqlSummary = { names: [], kinds: [], hashes8: [], varNames: [] };
+  if (body !== null) {
+    let value: unknown;
+    try {
+      value = JSON.parse(body.length > SUMMARY_BODY_CHARS ? body.slice(0, SUMMARY_BODY_CHARS) : body);
+    } catch {
+      value = undefined;   // 不是 JSON（application/graphql 文档），或被截断：只有整体类别
+    }
+    const gqlPath = pathIsGraphql(url);
+    for (const o of Array.isArray(value) ? value : [value]) {
+      if (!isRecord(o)) continue;
+      const kind = ofOperation(o, gqlPath);
+      if (kind !== null) addUnique(out.kinds, kind);
+      if (typeof o.operationName === 'string' && o.operationName !== '') addUnique(out.names, summaryName(o.operationName));
+      if (isRecord(o.variables)) for (const k of Object.keys(o.variables)) addUnique(out.varNames, k.slice(0, SUMMARY_MAX_TEXT));
+      const h = persistedOnlyHash(o);
+      if (h !== null) addUnique(out.hashes8, h.slice(0, 8));
+    }
+  }
+  // 整体类别（含 URL 上的 query 参数、重复键、截断）一定在列表里，不让摘要比 graphql 字段看起来更无害。
+  if (!out.kinds.includes(overall)) out.kinds.push(overall);
+  return out;
+}
+
+// 这一项是只带哈希的持久化查询（和 isPersistedOnly 同一判据：没有字符串 query，空白的也算没有）时返回小写的完整哈希；否则 null。
+function persistedOnlyHash(o: Record<string, unknown>): string | null {
+  const pq = isRecord(o.extensions) ? o.extensions.persistedQuery : undefined;
+  if (!isRecord(pq) || (typeof o.query === 'string' && !BLANK_QUERY.test(o.query))) return null;
+  return typeof pq.sha256Hash === 'string' && SHA256_HEX.test(pq.sha256Hash) ? pq.sha256Hash.toLowerCase() : null;
 }

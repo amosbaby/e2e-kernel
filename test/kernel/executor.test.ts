@@ -653,6 +653,22 @@ test('toWriteRecord classifies GraphQL from the original body, also when the bod
   assert.equal(post('not a url', null).host, '[REDACTED]');
 });
 
+test('toWriteRecord carries a GraphQL summary (R19): names, kinds, hash prefixes, variable names; none for a plain write; computed also when the body is not recorded', () => {
+  const body = JSON.stringify([{ operationName: 'A', query: 'query A { x }', variables: { id: 'secret-value-1' } }, { extensions: { persistedQuery: { version: 1, sha256Hash: 'ab12cd34' + '0'.repeat(56) } } }]);
+  const post = (url: string, b: string | null, extra: Partial<RequestInfo> = {}) =>
+    toWriteRecord({ ...req('POST', url, b), contentType: 'application/json', fromLoginForm: false, ...extra }, PASS, DEFAULT_CTX, now);
+  const kept = post('http://localhost/graphql', body);
+  assert.deepEqual(kept.gql, { names: ['A'], kinds: ['query', 'unknown'], hashes8: ['ab12cd34'], varNames: ['id'] });
+  const omitted = post('http://localhost/graphql', body, { fromLoginForm: true });
+  assert.equal(omitted.body, null);
+  assert.deepEqual(omitted.gql, kept.gql);
+  assert.ok(!JSON.stringify(kept.gql).includes('secret-value-1'));
+  assert.equal(post('http://localhost/api/x', JSON.stringify({ n: 1 })).gql, null);
+  assert.equal(post('http://localhost/api/x', null).gql, null);
+  // 摘要抛错不能让记录失败：和 graphql 一样给 'unknown'。
+  assert.deepEqual(post('http://localhost/api/x', {} as unknown as string).gql, { names: [], kinds: ['unknown'], hashes8: [], varNames: [] });
+});
+
 test('recorder records a blocked read, but not an allowed one', () => {
   const blocked: PolicyVerdict = { decision: { action: 'fulfill', status: 403, contentType: 'application/json', body: '{}' }, reason: 'graphql-mutation', allowedBy: null };
   recorder.addRequest({ ...req('GET', 'http://localhost/graphql?query=mutation%20X', null), id: 'b1' }, blocked, { mode: 'readonly', targetMode: 'readonly' }, now);
@@ -723,7 +739,7 @@ test('isWrite, toWriteRecord and hosts', () => {
   assert.deepEqual(['POST', 'PUT', 'PATCH', 'DELETE', 'patch', 'GET', 'HEAD', 'OPTIONS'].map(isWrite), [true, true, true, true, true, false, false, false]);
   const w = toWriteRecord({ ...req('PUT', 'http://localhost/api/items/1', null), id: 'r5', topUrl: 'http://localhost/' }, { decision: { action: 'abort' }, reason: 'method', allowedBy: null }, { mode: 'readonly', targetMode: 'readonly' }, now);
   assert.deepEqual(w, { id: 'r5', at: now.toISOString(), method: 'PUT', url: 'http://localhost/api/items/1', status: null, failed: false,
-    body: null, bodyOmitted: false, pageUrl: 'http://localhost/', decision: 'blocked', targetMode: 'readonly', host: 'localhost', graphql: null,
+    body: null, bodyOmitted: false, pageUrl: 'http://localhost/', decision: 'blocked', targetMode: 'readonly', host: 'localhost', graphql: null, gql: null,
     reason: 'method', mode: 'readonly' });
   recorder.addHost('localhost', 'default'); recorder.addHost('localhost', 'default'); recorder.addHost('127.0.0.1', 'readonly');
   assert.deepEqual(recorder.hosts, [{ host: 'localhost', mode: 'default' }, { host: '127.0.0.1', mode: 'readonly' }]);

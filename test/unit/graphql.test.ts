@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { graphqlKind, hasRepeatedKey, isMutationLikeUrl, isPersistedGet, isPersistedOnly, isStrictQuery, looksGraphql, operationsAre, persistedHashes } from '../../src/kernel/graphql.ts';
+import { gqlSummary, graphqlKind, hasRepeatedKey, isMutationLikeUrl, isPersistedGet, isPersistedOnly, isStrictQuery, looksGraphql, operationsAre, persistedHashes } from '../../src/kernel/graphql.ts';
 
 const JSON_CT = 'application/json';
 const URL_GQL = 'http://localhost/graphql';
@@ -588,4 +588,102 @@ test('R4: isPersistedGet reads the extensions url parameter', () => {
   assert.equal(isPersistedGet('GET', `${URL_GQL}?extensionsx=${ext(pq)}`), false);
   assert.equal(isPersistedGet('GET', `${URL_GQL}#extensions=${ext(pq)}`), false, 'a fragment is not a parameter');
   assert.equal(isPersistedGet('GET', URL_GQL), false);
+});
+
+// ---- T16 (R19): the summary on a write record ----
+
+const pqItem = (hash: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({ ...extra, extensions: { persistedQuery: { version: 1, sha256Hash: hash } } });
+const hashA = 'a1b2c3d4' + 'e'.repeat(56);
+const hashB = '0f1e2d3c' + '9'.repeat(56);
+
+test('gqlSummary: a batch gives operation names, kinds and variable names in body order, and no hashes', () => {
+  const body = '[{"operationName":"A","query":"query A{x}","variables":{"id":1}},{"operationName":"B","query":"mutation B{y}"}]';
+  assert.deepEqual(gqlSummary(body, JSON_CT, URL_GQL), { names: ['A', 'B'], kinds: ['query', 'mutation'], hashes8: [], varNames: ['id'] });
+});
+
+test('gqlSummary: a body that is not GraphQL has no summary, and neither has a non-JSON body off a GraphQL path', () => {
+  assert.equal(gqlSummary(j({ name: 'x' }), JSON_CT, URL_API), null);
+  assert.equal(gqlSummary(null, JSON_CT, URL_API), null);
+  assert.equal(gqlSummary('a=b', 'application/x-www-form-urlencoded', URL_API), null);
+});
+
+test('gqlSummary: the summary exists exactly when graphqlKind is not null, and its kinds contain graphqlKind', () => {
+  const cases: [string | null, string | null, string][] = [
+    [null, JSON_CT, URL_GQL], ['{ viewer { id } }', 'application/graphql', URL_API], ['{"query": "{ a }"', JSON_CT, URL_GQL],
+    [j({ query: 'mutation M { a }' }), JSON_CT, `${URL_API}?query=${encodeURIComponent('{ a }')}`], [j({ documentId: 'x' }), JSON_CT, URL_GQL],
+    [j({ a: 1 }), JSON_CT, URL_API], ['{"query":"{ a }","query":"mutation M { a }"}', JSON_CT, URL_API], [j([{ query: '{ a }' }, { query: 'subscription S { a }' }]), JSON_CT, URL_API],
+  ];
+  for (const [body, ct, url] of cases) {
+    const k = graphqlKind(body, ct, url);
+    const s = gqlSummary(body, ct, url);
+    assert.equal(s === null, k === null, `${body} ${url}`);
+    if (s !== null && k !== null) assert.ok(s.kinds.includes(k), `${body} ${url}: ${s.kinds.join()} lacks ${k}`);
+  }
+});
+
+test('gqlSummary: a hash-only persisted query gives the first 8 hex digits, lower-cased, and no names', () => {
+  assert.deepEqual(gqlSummary(j(pqItem(hashA.toUpperCase())), JSON_CT, URL_GQL), { names: [], kinds: ['unknown'], hashes8: ['a1b2c3d4'], varNames: [] });
+});
+
+test('gqlSummary: a batch of two hash-only items gives both prefixes in body order, repeated ones once', () => {
+  assert.deepEqual(gqlSummary(j([pqItem(hashB), pqItem(hashA), pqItem(hashB)]), JSON_CT, URL_GQL)?.hashes8, ['0f1e2d3c', 'a1b2c3d4']);
+});
+
+test('gqlSummary: an item with query text gives no hash, even when it also carries the extension; a hash that is not 64 hex digits gives none', () => {
+  assert.deepEqual(gqlSummary(j(pqItem(hashA, { query: 'query Q { a }', operationName: 'Q' })), JSON_CT, URL_GQL)?.hashes8, []);
+  assert.deepEqual(gqlSummary(j(pqItem('short')), JSON_CT, URL_GQL)?.hashes8, []);
+  assert.deepEqual(gqlSummary(j(pqItem('z'.repeat(64))), JSON_CT, URL_GQL)?.hashes8, []);
+  assert.deepEqual(gqlSummary(j(pqItem(7 as never)), JSON_CT, URL_GQL)?.hashes8, []);
+});
+
+test('gqlSummary: an operation name shaped like a token is replaced (R19, review focus 5); a short one is kept', () => {
+  const token = 'eyJ' + 'a'.repeat(21) + '.' + 'b'.repeat(24) + '.' + 'c'.repeat(24);
+  const hex = 'ab12'.repeat(10);
+  const s = gqlSummary(j([{ operationName: token, query: '{ a }' }, { operationName: hex, query: '{ b }' }, { operationName: 'Save', query: '{ c }' }]), JSON_CT, URL_GQL)!;
+  assert.ok(!s.names.join('|').includes(token) && !s.names.join('|').includes(hex), s.names.join('|'));
+  assert.deepEqual(s.names, ['[REDACTED]', 'Save'], 'both replaced names are the same marker, listed once');
+});
+
+test('gqlSummary: variable names carry names only, never values, and are kept as written even when the name looks sensitive', () => {
+  const secretValue = 'v' + 'Z9'.repeat(12);
+  const s = gqlSummary(j({ query: 'query Q($password: String) { a }', variables: { password: secretValue, id: 3, nested: { deep: secretValue } } }), JSON_CT, URL_GQL)!;
+  assert.deepEqual(s.varNames, ['password', 'id', 'nested']);
+  assert.ok(!JSON.stringify(s).includes(secretValue));
+});
+
+test('gqlSummary: nothing from the body beyond names, kinds, hash prefixes and variable names reaches the summary', () => {
+  const marker = 'Marker' + 'Q7'.repeat(6);
+  const body = j([{ operationName: 'Op', query: `query Op { f(arg: "${marker}") }`, variables: { v: marker }, extensions: { note: marker, persistedQuery: { version: 1, sha256Hash: hashA } } }, pqItem(hashB, { variables: { w: marker } })]);
+  const s = gqlSummary(body, JSON_CT, URL_GQL)!;
+  assert.ok(!JSON.stringify(s).includes(marker), JSON.stringify(s));
+  assert.deepEqual(Object.keys(s).sort(), ['hashes8', 'kinds', 'names', 'varNames']);
+});
+
+test('gqlSummary: names and variable names are cut to 64 characters and 20 entries; hashes to 20', () => {
+  const items = Array.from({ length: 30 }, (_, i) => ({ operationName: `Op${i}${' abcd'.repeat(20)}`, query: '{ a }', variables: { [`v${i}${'m'.repeat(80)}`]: 1 } }));
+  const s = gqlSummary(j(items), JSON_CT, URL_GQL)!;
+  assert.equal(s.names.length, 20);
+  assert.equal(s.varNames.length, 20);
+  assert.ok(s.names.every((n) => n.length <= 64) && s.varNames.every((n) => n.length === 64));
+  const hashes = Array.from({ length: 30 }, (_, i) => pqItem(i.toString(16).padStart(8, '0') + 'a'.repeat(56)));
+  assert.equal(gqlSummary(j(hashes), JSON_CT, URL_GQL)?.hashes8.length, 20);
+});
+
+test('gqlSummary: only the first 64 KiB of the body is read', () => {
+  const late = j({ operationName: 'Late', query: '{ a }' });
+  const body = `{"pad":"${'x'.repeat(64 * 1024)}",${late.slice(1)}`;
+  const s = gqlSummary(body, JSON_CT, URL_GQL)!;
+  assert.deepEqual([s.names, s.varNames, s.hashes8], [[], [], []]);
+});
+
+test('gqlSummary: an application/graphql document and a body that does not parse still give a summary with the overall kind', () => {
+  assert.deepEqual(gqlSummary('mutation M { a }', 'application/graphql', URL_API), { names: [], kinds: ['mutation'], hashes8: [], varNames: [] });
+  assert.deepEqual(gqlSummary('{"query": "mutation M { a }', JSON_CT, URL_GQL), { names: [], kinds: ['mutation'], hashes8: [], varNames: [] });
+});
+
+test('gqlSummary does not change what graphqlKind or the policy checks answer for the same request', () => {
+  const body = j([{ operationName: 'A', query: 'query A { x }' }, { operationName: 'B', query: 'mutation B { y }' }]);
+  const before = [graphqlKind(body, JSON_CT, URL_GQL), isStrictQuery('POST', body, JSON_CT, URL_GQL), isPersistedOnly(body)];
+  gqlSummary(body, JSON_CT, URL_GQL);
+  assert.deepEqual([graphqlKind(body, JSON_CT, URL_GQL), isStrictQuery('POST', body, JSON_CT, URL_GQL), isPersistedOnly(body)], before);
 });

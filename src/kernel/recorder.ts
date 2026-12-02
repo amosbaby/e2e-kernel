@@ -1,8 +1,8 @@
 import type { RequestInfo, Stable } from '../driver/types.ts';
 import type { Op, Target } from '../shared/ops.ts';
 import type { Mode, Outcome, RequestSummary } from '../shared/protocol.ts';
-import { graphqlKind } from './graphql.ts';
-import type { GraphqlKind } from './graphql.ts';
+import { gqlSummary, graphqlKind } from './graphql.ts';
+import type { GqlSummary, GraphqlKind } from './graphql.ts';
 import type { AllowedBy, BlockReason, PolicyVerdict } from './write-policy.ts';
 import { REDACTED, redactBody, redactText, redactUrl, safely } from '../shared/redact.ts';
 
@@ -20,6 +20,8 @@ export interface WriteRecord { id: string; at: string; method: string; url: stri
   // 主机名：取自原始 url、单独脱敏（和 addHost 一样），汇总按它分组；取不到是 REDACTED。
   // graphql：null 表示不是 GraphQL；从原始请求体算，请求体不记录时照样算；拿不准是 'unknown'。
   host: string; graphql: GraphqlKind | null;
+  // gql（R19）：GraphQL 请求的摘要，不是 GraphQL 时 null；只有 operation 名（已脱敏）、类别、持久化查询哈希前 8 位和变量名，没有任何值。同样从原始请求体算。
+  gql: GqlSummary | null;
   // reason：被拦的原因，放行是 null；mode：判定当时的有效模式（targetMode 是请求目标主机自己的模式，两者可以不同）。
   reason: BlockReason | null; mode: Mode;
   // allowedBy：靠组级白名单（读型 POST、持久化查询、放行声明）放行的才有；其余放行、所有拦截都没有这个键。
@@ -50,6 +52,15 @@ function classify(req: RequestInfo): GraphqlKind | null {
   }
 }
 
+// 摘要出错同样不能让记录失败：和 classify 一致，给只有 'unknown' 的空摘要。
+function summarize(req: RequestInfo): GqlSummary | null {
+  try {
+    return gqlSummary(req.body, req.contentType, req.url);
+  } catch {
+    return { names: [], kinds: ['unknown'], hashes8: [], varNames: [] };
+  }
+}
+
 export function toWriteRecord(req: RequestInfo, verdict: PolicyVerdict, ctx: { mode: Mode; targetMode: Mode }, at: Date): WriteRecord {
   const { body, contentType, topUrl } = req;
   // 失败关闭：只有明确判断出「没有密码框」（false）才记体；true 和判断不出（null）都不记。
@@ -68,6 +79,7 @@ export function toWriteRecord(req: RequestInfo, verdict: PolicyVerdict, ctx: { m
     targetMode: ctx.targetMode,
     host: hostOf(req.url),
     graphql: classify(req),
+    gql: summarize(req),
     reason: verdict.reason,
     mode: ctx.mode,
     ...(verdict.allowedBy === null ? {} : { allowedBy: verdict.allowedBy }),

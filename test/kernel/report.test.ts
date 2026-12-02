@@ -23,7 +23,7 @@ function act(op: Op['op'], outcome: Outcome, extra: Partial<ActionRecord> = {}):
 }
 function write(method: string, url: string, status: number | null, extra: Partial<WriteRecord> = {}): WriteRecord {
   return { id: `r${++seq}`, at: '2026-11-26T15:30:06.000Z', method, url, status, failed: false, body: null, bodyOmitted: false, pageUrl: null,
-    decision: 'allowed', targetMode: 'default', host: new URL(url).hostname, graphql: null, reason: null, mode: 'default', ...extra };
+    decision: 'allowed', targetMode: 'default', host: new URL(url).hostname, graphql: null, gql: null, reason: null, mode: 'default', ...extra };
 }
 function driverWith(caps: Partial<Capabilities> = {}): RunInput['driver'] {
   return { name: 'fake', capabilities: { networkInterception: true, crossProcessIframes: 'covered', nativeFormSubmit: 'covered', sharedWorkers: 'covered',
@@ -129,6 +129,35 @@ test('an allowedBy value the report does not know is shown as unknown and escape
   const r = buildResult(input({ writes: [write('POST', 'http://x.example.com/a', 200, { allowedBy: '<b>x</b>' as never })] }));
   const w = section(renderReport(r), 'writes');
   assert.ok(w.includes('放行依据 未知') && !w.includes('<b>x</b>'));
+});
+
+const gqlWrite = (extra: Partial<WriteRecord> = {}): WriteRecord =>
+  write('POST', 'http://api.example.com/graphql', 200, { graphql: 'unknown', gql: { names: ['Save'], kinds: ['unknown'], hashes8: ['a1b2c3d4', '0f1e2d3c'], varNames: ['password', 'id'] }, ...extra });
+
+test('result.json keeps hashes8 unchanged (8 hex digits are not token-like) and varNames as written; the report shows operation names and hash prefixes', () => {
+  const out = writeRun(join(tmp, 'r-gql'), buildResult(input({ writes: [gqlWrite()] })));
+  const w = JSON.parse(readFileSync(out.resultPath, 'utf8')).writes.allowed[0];
+  assert.deepEqual(w.gql, { names: ['Save'], kinds: ['unknown'], hashes8: ['a1b2c3d4', '0f1e2d3c'], varNames: ['password', 'id'] });
+  const list = section(readFileSync(out.reportPath, 'utf8'), 'writes');
+  for (const t of ['operation <code>Save</code>', '持久化查询哈希前缀 <code>a1b2c3d4</code>, <code>0f1e2d3c</code>']) assert.ok(list.includes(t), t);
+  assert.ok(!list.includes('password'), 'variable names are not shown in the report');
+});
+
+test('report.html and result.json redact an operation name shaped like a token even when the record carries it unredacted', () => {
+  const out = writeRun(join(tmp, 'r-gql2'), buildResult(input({ writes: [gqlWrite({ gql: { names: [jwt, 'Keep'], kinds: ['query'], hashes8: [], varNames: [] } })] })));
+  for (const f of [out.reportPath, out.resultPath]) assert.ok(!readFileSync(f, 'utf8').includes(jwt), f);
+  assert.ok(section(readFileSync(out.reportPath, 'utf8'), 'writes').includes('Keep'));
+});
+
+test('a write without gql (an older result.json, or a malformed one) renders without a GraphQL part and without throwing', () => {
+  const r = buildResult(input({ writes: [write('POST', 'http://api.example.com/a', 200)] }));
+  delete (r.writes.allowed[0] as Partial<WriteRecord>).gql;
+  const w = section(renderReport(r), 'writes');
+  assert.ok(w.includes('/a') && !w.includes('operation') && !w.includes('哈希前缀'));
+  for (const bad of ['x', 7, [1], { names: 'x', hashes8: { a: 1 } }, { names: [{}], hashes8: [null] }]) {
+    const r2 = buildResult(input({ writes: [write('POST', 'http://api.example.com/a', 200, { gql: bad as never })] }));
+    assert.doesNotThrow(() => renderReport(r2));
+  }
 });
 
 test('the writes summary groups attributed writes by host, method and GraphQL kind, with counts and a stable order', () => {
@@ -328,7 +357,7 @@ test('no key anywhere in buildResult output is a sensitive key', () => {
       act('wait', 'ok', { op: { op: 'wait', for: { idle: 300 }, timeoutMs: 2000 } }),
       act('eval', 'ok', { output: '1', jsHash: 'sha256:0123456789abcdef' }), act('eval', 'ok', { outputOmitted: true, jsHash: 'sha256:0123456789abcdef' })],
     writes: [write('POST', 'http://localhost/a', 200, { body: '{}', pageUrl: 'http://localhost/' }), write('POST', 'http://localhost/c', 200, { bodyOmitted: true }),
-      write('POST', 'http://localhost/graphql', 200, { graphql: 'mutation' }), write('POST', 'http://localhost/s', 200, { allowedBy: 'read-post' })],
+      write('POST', 'http://localhost/graphql', 200, { graphql: 'mutation', gql: { names: ['Save'], kinds: ['mutation'], hashes8: ['a1b2c3d4'], varNames: ['id'] } }), write('POST', 'http://localhost/s', 200, { allowedBy: 'read-post' })],
     unattributedWrites: [{ ...write('PUT', 'http://localhost/b', null, { reason: 'unattributed', mode: 'readonly' }), decision: 'blocked' }],
     modes: [{ at: '2026-11-26T15:30:01.000Z', host: 'localhost', mode: 'readonly', reason: 'forced', rulesHash: 'sha256:0123456789abcdef', pendingRulesHash: 'sha256:fedcba9876543210' }],
     rules: { hash: 'sha256:0123456789abcdef', count: 2, pendingHash: 'sha256:fedcba9876543210' }, blocked: 'login', forced: true,
@@ -350,7 +379,7 @@ test('no key anywhere in buildResult output is a sensitive key', () => {
     else if (typeof v === 'object' && v !== null) for (const [k, val] of Object.entries(v)) { keys.add(k); collect(val); }
   };
   collect(r);
-  for (const k of ['superseded', 'by', 'conflicts', 'failedOp', 'failedTarget', 'byOp', 'byTarget', 'byReadOnly', 'summary', 'host', 'graphql', 'bodyOmitted', 'allowed', 'blocked', 'label', 'format', 'mask', 'idle',
+  for (const k of ['superseded', 'by', 'conflicts', 'failedOp', 'failedTarget', 'byOp', 'byTarget', 'byReadOnly', 'summary', 'host', 'graphql', 'gql', 'names', 'kinds', 'hashes8', 'varNames', 'bodyOmitted', 'allowed', 'blocked', 'label', 'format', 'mask', 'idle',
     'modes', 'rules', 'hash', 'count', 'mode', 'reason', 'rulesHash', 'pendingHash', 'pendingRulesHash', 'readonly', 'blockedSummary', 'unattributed', 'profile', 'borrowed', 'allowedBy', 'declarations', 'operation', 'approved', 'identity', 'group', 'checks', 'skipped', 'mismatch', 'frozen', 'refusedSteps', 'headless']) assert.ok(keys.has(k), k);
   assert.ok(Array.isArray(r.conflicts));
 });

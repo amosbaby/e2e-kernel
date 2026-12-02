@@ -30,7 +30,7 @@ test('skip keys are exactly the documented list, and no kernel field name is a s
     'driver', 'capabilities', 'instance', 'actions', 'writes', 'allowed', 'blocked', 'unattributed', 'hosts', 'verdict', 'findings', 'notDone',
     'coverage', 'closedBy', 'start', 'stable', 'via', 'status', 'failed', 'body', 'pageUrl', 'decision', 'targetMode', 'resourceType', 'level', 'text', 'bodyOmitted', 'fromLoginForm', 'bodyUnreadable',
     'profiles', 'profile', 'borrowed', 'state', 'lastLogin', 'at', 'host', 'outputOmitted', 'jsHash', 'hints', 'seq', 'keepGoing', 'graphql', 'summary',
-    'superseded', 'by', 'conflicts', 'failedOp', 'failedTarget', 'byOp', 'byTarget', 'byReadOnly', 'label', 'format', 'mask', 'fullPage', 'idle', 'touch', 'readonly', 'writesBlocked', 'notices', 'refusedSteps', 'headless', 'ranThrough', 'build', 'commit', 'builtAt', 'startedAt', 'features', 'bound', 'pendingApprovals', 'kind', 'ageSec', 'expiresInSec'];
+    'superseded', 'by', 'conflicts', 'failedOp', 'failedTarget', 'byOp', 'byTarget', 'byReadOnly', 'label', 'format', 'mask', 'fullPage', 'idle', 'touch', 'readonly', 'writesBlocked', 'notices', 'refusedSteps', 'headless', 'ranThrough', 'build', 'commit', 'builtAt', 'startedAt', 'features', 'bound', 'pendingApprovals', 'kind', 'ageSec', 'expiresInSec', 'gql', 'names', 'kinds', 'hashes8', 'varNames'];
   for (const k of kernelFields) assert.ok(!isSensitiveKey(k), k);
 });
 
