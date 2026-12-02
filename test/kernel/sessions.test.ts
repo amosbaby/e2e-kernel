@@ -4819,6 +4819,23 @@ test('login on a deny host asks every time and its window treats the host as rea
   assert.equal(dialog.requests.filter((d) => d.title.startsWith('e2k：在不允许的域名上登录')).length, 2);
 });
 
+test('cooling is per deny kind: a refusal of the open box does not hold back the login box within 60 seconds, and the other way round (two boxes each time)', async () => {
+  const LOGIN_DENY_TITLE = 'e2k：在不允许的域名上登录';
+  const refuseOnly = (title: string) => (r: DialogRequest): DialogResult => ({ kind: 'button', button: r.title.startsWith(title) ? '拒绝' : r.buttons.at(-1)! });
+  for (const [refused, next, other] of [[DENY_TITLE, 'login', LOGIN_DENY_TITLE], [LOGIN_DENY_TITLE, 'open', DENY_TITLE]] as const) {
+    const { sm, dialog } = setupDeny(refuseOnly(refused), { now: () => 0 });
+    const first = (): Promise<unknown> => (next === 'login' ? sm.open({ url: DENY_URL }) : sm.loginBegin({ url: DENY_URL }));
+    const second = (): Promise<unknown> => (next === 'login' ? sm.loginBegin({ url: DENY_URL }) : sm.open({ url: DENY_URL }));
+    await assert.rejects(first(), isCode('wait-approval'));
+    await settleDialog();
+    await assert.rejects(first(), (e: E2kError) => e.code === 'usage' && /拒绝/.test(e.message));   // 人拒绝了：这一类进入冷却
+    await assert.rejects(second(), isCode('wait-approval'));   // 另一类照常弹框（21），不是「刚被人拒过」
+    await settleDialog();
+    assert.equal(dialog.requests.length, 2, 'a second box was shown');
+    assert.ok(dialog.requests[1]!.title.startsWith(other));
+  }
+});
+
 test('login on a deny host: a refusal is a usage error and nothing opens; an approval nobody used within 5 minutes is asked again; a login on another host is not asked', async () => {
   let t = 1_000_000;
   const deny = setupDeny(answeringDeny('拒绝'), { now: () => t });
