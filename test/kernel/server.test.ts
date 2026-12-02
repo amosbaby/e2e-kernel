@@ -332,11 +332,17 @@ test('no approvals record, nothing kept aside and nobody logged in (a fresh inst
   assert.equal((await fake.emitRequest(POST(fake.openPages().at(-1)!))).action, 'continue');
 });
 
-test('a login.json that cannot be read does not count as a login, and a readable approvals record is never refused for one', async () => {
-  const h = tmpHome();
-  mkdirSync(h.profilesDir, { recursive: true, mode: 0o700 });
-  writeFileSync(join(h.profilesDir, 'default.login.json'), '{');
-  await started({ home: h, driver: new FakeDriver() });
+test('a login.json counts by existing, not by being readable or having a profile directory: a corrupt one or one whose directory was deleted refuses start, with no socket and no pid file; a readable approvals record is never refused for one', async () => {
+  const corrupt = tmpHome();
+  mkdirSync(corrupt.profilesDir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(corrupt.profilesDir, 'default.login.json'), '{');
+  await assert.rejects(started({ home: corrupt, driver: new FakeDriver() }), (e: E2kError) => e.code === 'needs-human' && e.message === LOGGED_IN_MESSAGE);
+  await noKernel(corrupt);
+  const gone = tmpHome();
+  recordLogin(gone, 'work', new Date(), APP_HOST);                  // profiles/work/ 从没建过，等同于目录已删
+  assert.equal(existsSync(join(gone.profilesDir, 'work')), false);
+  await assert.rejects(started({ home: gone, driver: new FakeDriver() }), (e: E2kError) => e.code === 'needs-human' && e.message === LOGGED_IN_MESSAGE);
+  await noKernel(gone);
   const ok = tmpHome();
   recordLogin(ok, 'default', new Date(), APP_HOST);
   writeFileSync(ok.approvalsFile, JSON.stringify({ schema: 1, rules: null, writes: {}, hostModes: {} }));

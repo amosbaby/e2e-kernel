@@ -763,6 +763,55 @@ test('OAuth `code` is sensitive only next to a `state` parameter', () => {
   assert.ok(isSensitiveKey('code') === false);
 });
 
+test('OAuth token-exchange bodies: `code_verifier` is a sensitive key, and `code` is sensitive next to `grant_type`', () => {
+  const c = ['fake', 'code', '4567'].join('');
+  const v = ['fake', 'verifier', '89ab'].join('');
+  const form = `grant_type=authorization_code&code=${c}&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb&code_verifier=${v}`;
+  const out = redactBody(form, 'application/x-www-form-urlencoded')!;
+  assert.ok(!out.includes(c) && !out.includes(v), out);
+  assert.ok(out.includes('grant_type=authorization_code') && out.includes('redirect_uri='));
+  assert.ok(!redactBody(form, null)!.includes(c));                       // 没有类型，按表单认
+  const json = redactBody(JSON.stringify({ grant_type: 'authorization_code', code: c, redirect_uri: 'https://app.example.com/cb', code_verifier: v }), 'application/json')!;
+  assert.ok(!json.includes(c) && !json.includes(v), json);
+  assert.ok(json.includes('"grant_type":"authorization_code"') && json.includes('redirect_uri'));
+  const nested = JSON.stringify({ body: JSON.stringify({ grant_type: 'authorization_code', code: c }) });      // 嵌套序列化的叶子
+  assert.ok(!redactDeep({ text: nested }).text.includes(c));
+  assert.ok(!redactText(`POST /token?grant_type=authorization_code&code=${c}`).includes(c));
+  for (const k of ['code_verifier', 'codeVerifier', 'code-verifier', 'CODE_VERIFIER']) assert.equal(isSensitiveKey(k), true, k);
+  // 反例：没有 grant_type 的单独 code 照旧；grant_type 在别的对象里、别的地址里的也不连带
+  assert.equal(redactBody(`code=${c}&page=2`, 'application/x-www-form-urlencoded'), `code=${c}&page=2`);
+  assert.equal(redactBody(`grant_type=refresh_token&page=2`, 'application/x-www-form-urlencoded'), 'grant_type=refresh_token&page=2');
+  assert.equal(redactBody(JSON.stringify({ code: 'E42', page: 2 }), 'application/json'), '{"code":"E42","page":2}');
+  assert.equal(redactBody(JSON.stringify({ a: { grant_type: 'x' }, code: 'E42' }), 'application/json'), '{"a":{"grant_type":"x"},"code":"E42"}');
+  assert.equal(redactText('see /p?code=abc and /q?grant_type=x'), 'see /p?code=abc and /q?grant_type=x');
+  assert.equal(isSensitiveKey('code'), false); assert.equal(isSensitiveKey('grant_type'), false); assert.equal(isSensitiveKey('verifier'), false);
+});
+
+test('multipart without a type: a body that starts with blank lines is still recognised; a non-empty preamble is not', () => {
+  const real = `\r\n--b\r\nContent-Disposition: form-data; name="password"\r\n\r\n${pw}\r\n--b\r\nContent-Disposition: form-data; name="city"\r\n\r\nParis\r\n--b--`;
+  assert.equal(redactBody(real, null), '[multipart: password, city]');
+  assert.equal(redactBody(`\n\r\n${real.trimStart()}`, null), '[multipart: password, city]');
+  assert.equal(redactBody(real.replaceAll('\r\n', '\n'), 'application/octet-stream'), '[multipart: password, city]');
+  // 反例：前言里有内容的不认（Known gaps）；只有空行的普通文本照旧
+  const preamble = `hello\r\n${real.trimStart()}`;
+  assert.equal(redactBody(preamble, null), redactText(preamble));
+  assert.equal(redactBody('\r\n\r\nplain text', null), '\r\n\r\nplain text');
+  assert.equal(redactBody('\r\n--b\r\nno disposition header here', null), '\r\n--b\r\nno disposition header here');
+});
+
+test('HTML value attribute: type="password" triggers like a sensitive name, in any case and order', () => {
+  const pw2 = ['fake', 'pw', '3344'].join('');
+  assert.equal(redactText(`<input type="password" id="p" value="${pw2}">`), `<input type="password" id="p" value="${REDACTED}">`);
+  assert.equal(redactText(`<input value="${pw2}" TYPE='Password'>`), `<input value="${REDACTED}" TYPE='Password'>`);
+  assert.equal(redactText(`<input type=PASSWORD value=${pw2}>`), `<input type=PASSWORD value=${REDACTED}>`);
+  assert.equal(redactText(`<input name="city" type="password" value="${pw2}">`), `<input name="city" type="password" value="${REDACTED}">`);
+  assert.equal(redactText(`<input type="password" value="${pw2}"><input type="text" value="Paris">`), `<input type="password" value="${REDACTED}"><input type="text" value="Paris">`);
+  // 反例：别的类型、别的属性值里带 password 字样、别的标签的 type 都不触发
+  for (const h of ['<input type="text" id="p" value="Paris">', '<input type="textpassword" value="Paris">', '<input type="email" value="a">', '<input data-type="password" value="Paris">',
+    '<input type="text" name="city" value="password">', '<input type="password" placeholder="Paris">', '<input type="text"><input type="password" value="">'])
+    assert.equal(redactText(h), h, h);
+});
+
 test('PEM private key blocks are replaced whole; certificates are not', () => {
   const body = ['MIIE', 'fake', 'fake', 'abc+/=='].join('');
   const real = `-----BEGIN PRIVATE KEY-----\n${body}\n${body}\n-----END PRIVATE KEY-----`;

@@ -13,8 +13,8 @@ export interface FixtureServer {
   origin: string;      // http://127.0.0.1:<port>
   altOrigin: string;   // http://localhost:<port>（同一个服务，另一个站点）
   port: number;
-  // 写端点（/api/ 下的 POST、PUT、PATCH、DELETE）的请求；另外 POST /r307 的首跳也记一条（path 为 '/r307'），
-  // 用来数重定向的首跳到了几次。
+  // 写端点（/api/ 下的 POST、PUT、PATCH、DELETE）的请求；另外 POST /r307 和 POST /r307/graphql 的首跳也各记一条
+  // （path 为 '/r307' 或 '/r307/graphql'），用来数重定向的首跳到了几次。
   hits: FixtureHit[];
   cookieSeen: (string | null)[];   // POST /api/cookie 每次到达时请求头里的 cookie
   fake: { bearer: string; jwt: string; password: string; email: string; formToken: string };   // 每次启动随机生成的假值

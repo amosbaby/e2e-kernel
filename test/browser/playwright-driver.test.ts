@@ -1166,6 +1166,18 @@ test('describe: a label with a for inside a child frame is judged a password fie
   assert.equal((await page.describe('iframe >> internal:control=enter-frame >> #l')).isPassword, true);
 });
 
+// 子 frame 里的密码框：选择器写法（逐层进 frame）和 `f…` 引用写法都判 true；同一 frame 里的普通输入框判 false。
+test('describe: a password input inside an iframe is isPassword, by selector and by f-reference', { timeout: 60_000 }, async () => {
+  await page.goto(server.origin + '/index.html');
+  await page.evaluate(`new Promise(res => { const f = document.createElement('iframe'); f.srcdoc = '<input id="fpw" type="password" aria-label="Framed secret"><input id="fuser" type="text" aria-label="Framed name">'; f.onload = () => res(1); document.body.append(f); })`);
+  assert.equal((await page.describe('iframe >> internal:control=enter-frame >> #fpw')).isPassword, true);
+  assert.equal((await page.describe('iframe >> internal:control=enter-frame >> #fuser')).isPassword, false);
+  const pwRef = await refMatching(page, /textbox "Framed secret" \[ref=(f\d+e\d+)\]/);
+  const userRef = await refMatching(page, /textbox "Framed name" \[ref=(f\d+e\d+)\]/);
+  assert.equal((await page.describe(pwRef)).isPassword, true);
+  assert.equal((await page.describe(userRef)).isPassword, false);
+});
+
 test('snapshot honours depth', { timeout: 60_000 }, async () => {
   const full = await page.snapshot({});
   assert.match(full, /heading "Items"/);

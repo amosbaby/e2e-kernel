@@ -303,7 +303,7 @@ function locate(page: PwPage, target: Target): Locator {
 
 // 在页面里对一个元素取值（作为函数交给 locator.evaluate 序列化，所以必须自成一体：不引用这个文件里的任何东西）。
 // 得到的是 stableCandidates 要的 ElementInfo（取自目标本身），外加 fill 实际会填的那个元素是哪一类。
-// 它跑在页面的主世界，页面能改写它用到的原型方法：只有「不影响安全」的东西能从这里取；是不是密码框由 targetIsPassword 判（R16）。
+// 它跑在页面的主世界，页面能改写它用到的原型方法：只有「不影响安全」的东西能从这里取；是不是密码框由 targetIsPassword 判（S15）。
 function collectElementInfo(el: Element): { info: ElementInfo; kind: 'text-input' | 'textarea' | 'other' } {
   const norm = (v: string): string => v.replace(/\s+/g, ' ').trim();
   const tag = el.localName;
@@ -1244,7 +1244,7 @@ class PlaywrightInstance implements Instance, Host {
       contentType: request.headers()['content-type'] ?? null,
       body: post === null ? null : post.subarray(0, MAX_BODY_BYTES).toString('utf8'),
       fromLoginForm,
-      // 实测（docs/m0-findings.md §10）：Chromium 里 Blob、File、字节数组的体 route 里都读得到；请求头里看不到 content-length，
+      // 实测（docs/m0-findings.md §13）：Chromium 里 Blob、File、字节数组的体 route 里都读得到；请求头里看不到 content-length，
       // 所以判据只能是「不是 GET/HEAD 而 postDataBuffer 为 null」（流式上传、真没有体的写都会是 true）。
       bodyUnreadable: post === null && !['GET', 'HEAD'].includes(request.method().toUpperCase()),
     };

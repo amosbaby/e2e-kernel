@@ -70,8 +70,10 @@ export interface RequestInfo {
   // 探测失败或超时都是 null。
   // 内核只在它严格等于 false 时才记请求体（失败关闭）。
   fromLoginForm: boolean | null;
-  // 方法不是 GET/HEAD、body 读不到（null），而请求头表明有体：为 true。只用于记录和日后诊断；写策略对 body === null 的写一律失败关闭，
-  // 不看这个字段（R24）。
+  // 方法不是 GET/HEAD、而 postDataBuffer() 读不到（body 为 null）：为 true。不看请求头（实测里头看不到 content-length），
+  // 所以流式上传和真没有体的写也会是 true。只用于记录和日后诊断；写策略不看这个字段，只看 body === null（R24）：
+  // body 为 null 的写永远不当读型 POST；不带 operation 的放行声明在 GraphQL 路径（路径里含 `/graphql`）上也不覆盖它，
+  // 别的路径上人已经声明了这个地址，它的无体写照样放行。
   bodyUnreadable: boolean;
 }
 

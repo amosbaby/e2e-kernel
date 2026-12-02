@@ -964,6 +964,16 @@ test('doctor: no approvals record plus a profile that was logged in, or plus a k
     const lost = checks.find((x) => x.name === 'rules');
     assert.equal(lost?.ok, false); assert.equal(lost?.detail, '批准记录不存在，但有 profile 登录过：内核不会启动'); assert.equal(lost?.fix, LOGGED_IN_FIX);
     assert.equal(code, 22);
+    rmSync(join(h.home.profilesDir, 'default.login.json'));
+    writeFileSync(join(h.home.profilesDir, 'default.login.json'), '{');   // 读不出的 login.json 也算
+    const corrupt = (await doctorChecks(h.env)).checks.find((x) => x.name === 'rules');
+    assert.equal(corrupt?.ok, false); assert.equal(corrupt?.fix, LOGGED_IN_FIX);
+    rmSync(join(h.home.profilesDir, 'default.login.json'));
+    recordLogin(h.home, 'work', new Date(), 'app.example.com');            // profiles/work/ 不存在
+    const noDir = (await doctorChecks(h.env)).checks.find((x) => x.name === 'rules');
+    assert.equal(noDir?.ok, false); assert.equal(noDir?.fix, LOGGED_IN_FIX);
+    rmSync(join(h.home.profilesDir, 'work.login.json'));
+    recordLogin(h.home, 'default', new Date(), 'app.example.com');
     writeFileSync(join(h.home.root, 'approvals.json.unreadable-20261202103045'), '{');
     const aside = (await doctorChecks(h.env)).checks.find((x) => x.name === 'rules');
     assert.equal(aside?.ok, false); assert.equal(aside?.detail, '批准记录不存在，但有留底的批准记录：内核不会启动');

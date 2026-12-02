@@ -224,8 +224,29 @@ test('absentApprovalsProblem: a fresh home (nothing kept aside, nobody logged in
     assert.equal(absentApprovalsProblem(h), null);
     mkdirSync(join(h.profilesDir, 'admin'));
     assert.equal(absentApprovalsProblem(h), null);
-    writeFileSync(join(h.profilesDir, 'admin.login.json'), '{');   // 读不出的 login.json 不算登录过
+    // 只有普通文件算登录记录：符号链接、同名目录都不算（readLastLogin 也不跟链接）
+    writeFileSync(join(t.d, 'elsewhere.json'), '{}');
+    symlinkSync(join(t.d, 'elsewhere.json'), join(h.profilesDir, 'linked.login.json'));
+    mkdirSync(join(h.profilesDir, 'dirlike.login.json'));
+    writeFileSync(join(h.profilesDir, 'notes.json'), '{}');
     assert.equal(absentApprovalsProblem(h), null);
+  } finally { t.done(); }
+});
+
+test('absentApprovalsProblem: the login.json existing is enough (R11 ruling): profile directory deleted, or the file unparseable', () => {
+  const logged = { kind: 'logged-in', message: '批准记录不存在，但有 profile 登录过：登录时选的模式（只读、不允许）已经丢失。放回能读的 approvals.json，或确认后删掉 profiles/ 下的 *.login.json 再启动，之后对要只读或不允许的主机重新 login 选模式' };
+  const t = dir();
+  try {
+    const h = homeIn(t.d);
+    writeLogin(h, 'work', 'app.example.com');                      // 只有 work.login.json，profiles/work/ 不存在
+    assert.deepEqual(absentApprovalsProblem(h), logged);
+    rmSync(join(h.profilesDir, 'work.login.json'));
+    assert.equal(absentApprovalsProblem(h), null);
+    writeFileSync(join(h.profilesDir, 'default.login.json'), '{');  // 读不出的 login.json 也算（失败关闭）
+    assert.deepEqual(absentApprovalsProblem(h), logged);
+    rmSync(join(h.profilesDir, 'default.login.json'));
+    writeFileSync(join(h.profilesDir, 'admin@t1' + '.login.json'), '');   // 槽名、空文件同样算
+    assert.deepEqual(absentApprovalsProblem(h), logged);
   } finally { t.done(); }
 });
 

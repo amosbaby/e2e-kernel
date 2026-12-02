@@ -1,14 +1,13 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, openSync, readSync, readdirSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readSync, readdirSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { E2kError } from '../shared/errors.ts';
 import type { Home } from '../shared/paths.ts';
-import { listProfiles } from './profiles.ts';
 
 // 批准记录（设计 5.4）：人批准过的东西，由内核自己存在 $E2K_HOME/approvals.json。
 // 只有内核写；启动时读一次，运行中以内存里的为准——磁盘上的文件被改了、删了、换成符号链接，都不会让内存里的批准降级，
-// 只会让 externallyChanged() 报一声（给 status 和 doctor 当提示）。读不了就当没批准过，现有规则全部重新批准（内核启动时读不了会拒绝启动，见 server.ts）。
-// 文件不在（absent）时内核要不要启动，见 absentApprovalsProblem：留底过、或有 profile 登录过（登录时选的模式存在这个文件里），不启动。
+// 只会让 externallyChanged() 报一声（给 status 和 doctor 当提示）。读不了就当没批准过（内核启动时读不了会拒绝启动，见 server.ts；R11）。
+// 文件不在（absent）时内核要不要启动，见 absentApprovalsProblem：留底过、或 profiles/ 下有 <名>.login.json 这个文件（登录时选的模式存在这个文件里；文件在就算，不看内容、不看 profile 目录还在不在），不启动。
 
 // 规范化后的放行声明；url 是规范化字符串（不带查询串）。
 export interface Declaration { method: string; url: string; operation: string | null }
@@ -249,8 +248,25 @@ const shownName = (name: string): string => name.replace(/[^A-Za-z0-9._-]/g, '?'
 
 export type AbsentApprovalsProblem = { kind: 'kept-aside' | 'logged-in'; message: string };
 
+function hasLoginRecord(home: Home): boolean {
+  let names: string[];
+  try {
+    names = readdirSync(home.profilesDir);
+  } catch {
+    return false;   // 目录不存在或读不了：没有可看的登录记录
+  }
+  return names.some((n) => {
+    if (!n.endsWith('.login.json')) return false;
+    try {
+      return lstatSync(join(home.profilesDir, n)).isFile();
+    } catch {
+      return false;   // 列目录和 lstat 之间被删了
+    }
+  });
+}
+
 // 批准记录不存在时调：登录时选的只读、不允许模式只存在这个文件里，它没了而这些模式还可能存在过，内核不能当没事一样启动（会按默认放行）。
-// 先看有没有留底文件（approvals.json.unreadable-*，是上一次读不了时留下的），再看有没有 profile 登录过（<名>.login.json 读得出）。都没有（全新安装、或人已按提示清理）返回 null。
+// 先看有没有留底文件（approvals.json.unreadable-*，是上一次读不了时留下的），再看 profiles/ 下有没有 `.login.json` 结尾的普通文件（R11 裁定：文件在就算登录过，坏文件、profile 目录已删的也算，失败关闭；符号链接、目录不算，和读取登录记录时一致）。都没有（全新安装、或人已按提示清理）返回 null。
 // 只读，不改任何东西；内核启动和 doctor 共用。
 export function absentApprovalsProblem(home: Home): AbsentApprovalsProblem | null {
   let aside: string | undefined;
@@ -262,7 +278,7 @@ export function absentApprovalsProblem(home: Home): AbsentApprovalsProblem | nul
   if (aside !== undefined) {
     return { kind: 'kept-aside', message: `有留底的批准记录 ${shownName(aside)}：放回能读的版本并改名为 approvals.json，或确认后删掉它和 profiles/ 下的 *.login.json 再启动（登录时选的只读、不允许模式会丢失，之后要重新 login 选）` };
   }
-  if (listProfiles(home).some((p) => p.lastLogin !== null)) {
+  if (hasLoginRecord(home)) {
     return { kind: 'logged-in', message: '批准记录不存在，但有 profile 登录过：登录时选的模式（只读、不允许）已经丢失。放回能读的 approvals.json，或确认后删掉 profiles/ 下的 *.login.json 再启动，之后对要只读或不允许的主机重新 login 选模式' };
   }
   return null;

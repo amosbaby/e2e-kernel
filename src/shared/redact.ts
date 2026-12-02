@@ -21,7 +21,7 @@ export function safely(redact: () => string): string {
 const SENSITIVE_PARTS = ['password', 'passwd', 'pwd', 'passphrase', 'passcode', 'secret', 'token', 'auth', 'cookie', 'apikey', 'api_key', 'api-key',
   'credential', 'signature', 'csrf', 'xsrf', 'sessionid', 'session_id', 'session-id', 'sessid', 'laravel_session', 'samlresponse',
   'privatekey', 'private_key', 'private-key', 'accesskey', 'access_key', 'access-key', 'clientkey', 'client_key', 'client-key',
-  'onetimecode', 'one_time_code', 'one-time-code'];
+  'onetimecode', 'one_time_code', 'one-time-code', 'code_verifier', 'codeverifier', 'code-verifier'];
 // 精确：整个键，或键按非字母数字、驼峰拆出的某一段（`otp_code`、`mfa_code`、`connect.sid`、`userPin`）。
 const SENSITIVE_EXACT = new Set(['pw', 'pass', 'otp', 'sid', 'sig', 'pin', 'mfa', 'totp']);
 const NOT_SENSITIVE = new Set(['author', 'authors']);
@@ -83,10 +83,10 @@ const JSON_PAIR_NAME_ESC = /(?<!\\)(\\{1,15})"([^"\\\r\n]{1,100})\1"\s*:\s*/g;
 // 行中间的 `名字: 值`（名字后可带一个引号，接住 `"password": 123`、`'token': '…'`）。名字前不能是名字字符，名字最长 64，不回溯。
 const COLON_PAIR_NAME = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{1,64})["']?[ \t]*:([ \t]*)/g;
 const COLON_VALUE_END = /[\s,;})\]"'<>]/;
-// 参数值外面的实体引号、转义引号：只换两者之间的内容。
-const URL_NAME_DELIM = /[?&#\s;,({\[]/;
+const URL_NAME_DELIM = /[?&#\s;,({\[]/;                  // 参数名前的分隔符（同 URL_PARAM_NAME 里的）
 const ADDRESS_END = /[\s"'<>]/;                            // OAuth `code` 所在地址的边界
-const STATE_PARAM = /(?:^|[?&#;])state=/i;               // URL_PARAM_NAME 里名字前的分隔符
+const STATE_PARAM = /(?:^|[?&#;])(?:state|grant_type)=/i;   // 让 `code` 敏感的邻居：回调里有 state，换 token 的请求体里没有 state、有 grant_type
+// 参数值外面的实体引号、转义引号：只换两者之间的内容。
 const ENTITY_QUOTES = ['&quot;', '&#34;', '&#x22;', '&#X22;', '&apos;', '&#39;', '&#x27;', '&#X27;', '\\"', "\\'"];
 const HEADER_LINE = /^([ \t]*)([A-Za-z0-9_-]{1,64}):[ \t]*([^\r\n]*)$/gm;
 const COOKIE_PAIR = /^[^\s=;]+=[^;]*$/;
@@ -147,7 +147,7 @@ function redactParamsInText(s: string, selectorRe?: RegExp, decode = false): str
     out += REDACTED;
     copied = to;
   };
-  // OAuth 回调的 `code`：同一个地址（两侧到空白、引号、尖括号为止）里另有 `state=` 参数才算敏感。地址的范围和结论记下来，同一个地址里的
+  // OAuth 的 `code`：同一个地址（两侧到空白、引号、尖括号为止）里另有 `state=`（回调）或 `grant_type=`（换 token）参数才算敏感。地址的范围和结论记下来，同一个地址里的
   // 其他 `code=` 不重扫。
   let addrFrom = 0;
   let addrTo = -1;
@@ -618,7 +618,7 @@ function redactPemBlocks(s: string): string {
   return out + s.slice(copied);
 }
 
-// HTML 标签：`name` 属性是敏感名（`name="api_key"`）的，同一标签里的 `value` 属性的值换掉，两个属性谁在前都行；单双引号、不加引号都认，
+// HTML 标签：`name` 属性是敏感名（`name="api_key"`）、或 `type` 属性是 `password` 的，同一标签里的 `value` 属性的值换掉，两个属性谁在前都行；单双引号、不加引号都认，
 // 属性名不分大小写。逐个标签线性扫描：引号里的 `>` 不结束标签；标签没闭合就到串尾，后面不再找（每个字符只扫一次）。
 function redactHtmlValueAttrs(s: string): string {
   let out = '';
@@ -662,6 +662,7 @@ function redactHtmlValueAttrs(s: string): string {
         j = to;
       }
       if (attr === 'name' && isSensitiveKey(s.slice(from, to))) sensitive = true;
+      else if (attr === 'type' && s.slice(from, to).toLowerCase() === 'password') sensitive = true;
       else if (attr === 'value') values.push([from, to]);
     }
     if (sensitive) {
@@ -756,10 +757,13 @@ function redactTextWith(s: string, selector: boolean, decode = true): string {
 // `a=1&b=2` 形式：名字是敏感键的，值换掉；名字不敏感时，值本身或解码后（最多三层，见 decodedRevealsSecret）过 redactText 有变化、
 // 或按 `=` 切开后有一段是 token 形态（`a=b=<token>`），就整个值换掉（接住 URL 编码的 JSON 里的邮箱）。这里的值是 `&` 之间的全部、
 // 名字可以是任意字符，和自由文本的参数规则（值到 `&#`、空白、引号、尖括号为止）不等价，所以两边都查。名字照旧保留，解码后的内容不会写回去。
-// OAuth 回调的 `code`：同一串里另有 `state` 参数时才当敏感名。
+// OAuth 的 `code`：同一串里另有 `state`（回调）或 `grant_type`（换 token）参数时才当敏感名。
 function redactParams(s: string): string {
   const parts = s.split('&');
-  const hasState = parts.some((part) => part.indexOf('=') > 0 && safeDecode(part.slice(0, part.indexOf('='))).toLowerCase() === 'state');
+  const hasState = parts.some((part) => {
+    const n = part.indexOf('=') > 0 ? safeDecode(part.slice(0, part.indexOf('='))).toLowerCase() : '';
+    return n === 'state' || n === 'grant_type';
+  });
   return parts.map((part) => {
     const eq = part.indexOf('=');
     if (eq <= 0 || eq === part.length - 1) return part;
@@ -825,8 +829,9 @@ function looksLikeForm(body: string): boolean {
 
 // 缺 Content-Type、或类型不是 multipart 的 multipart 正文：首行是 `--边界`（无空白）、且正文里有 `Content-Disposition:` 头。
 function looksLikeMultipart(body: string): boolean {
-  const nl = body.indexOf('\n');
-  const first = (nl < 0 ? body : body.slice(0, nl)).trim();
+  const start = body.replace(/^[\r\n]+/, '');                 // 开头的空行不算前言；有内容的前言不认（Known gaps）
+  const nl = start.indexOf('\n');
+  const first = (nl < 0 ? start : start.slice(0, nl)).trim();
   return first.length > 2 && first.startsWith('--') && !/\s/.test(first) && body.toLowerCase().includes('content-disposition:');
 }
 
@@ -912,8 +917,9 @@ function walk(v: unknown, extra: ReadonlySet<string>, skip: ReadonlySet<string>,
   const out: Record<string, unknown> = {};
   const entries = Object.entries(v);
   const pairSensitive = namesSensitiveKey(entries, extra);
+  const tokenExchange = entries.some(([k]) => k.toLowerCase() === 'grant_type');   // OAuth 换 token 的体：同对象的 `code` 是敏感的
   for (const [k, val] of entries) {
-    if (isSensitiveKey(k) || extra.has(k.toLowerCase()) || (pairSensitive && k.toLowerCase() === 'value')) setOwn(out, k, REDACTED);
+    if (isSensitiveKey(k) || extra.has(k.toLowerCase()) || (pairSensitive && k.toLowerCase() === 'value') || (tokenExchange && k.toLowerCase() === 'code')) setOwn(out, k, REDACTED);
     else if (skip.has(k) && typeof val === 'string') setOwn(out, k, val);
     else setOwn(out, k, walk(val, extra, skip, sel, sel.has(k), depth + 1));
   }
