@@ -43,7 +43,7 @@ const noArgs = { type: 'object', properties: {}, required: [], additionalPropert
 export const TOOLS: readonly ToolDef[] = Object.freeze([
   {
     name: 'open',
-    description: '打开一个页面并开会话，返回会话号和页面快照。退出码在 exit 里：20 是撞到登录墙（请人运行 login），22 要人处理。',
+    description: '打开一个页面并开会话，返回会话号和页面快照（noSnapshot 可省掉快照）。退出码在 exit 里：20 是撞到登录墙（请人运行 login），22 要人处理。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -52,6 +52,7 @@ export const TOOLS: readonly ToolDef[] = Object.freeze([
         name: str('会话名（小写字母、数字、连字符）'),
         touch: { type: 'boolean', description: '模拟触屏' },
         readonly: { type: 'boolean', description: '强制这个会话只读' },
+        noSnapshot: { type: 'boolean', description: '结果不带首屏快照（之后用 step 的 snapshot 读）' },
         profile: str('profile：组 或 组/槽'),
         allow: allowSchema,
       },
@@ -122,7 +123,7 @@ export const TOOLS: readonly ToolDef[] = Object.freeze([
 // ---- 参数 ----
 
 const KEYS: Record<string, readonly string[]> = {
-  open: ['url', 'viewport', 'name', 'touch', 'readonly', 'profile', 'allow'],
+  open: ['url', 'viewport', 'name', 'touch', 'readonly', 'noSnapshot', 'profile', 'allow'],
   step: ['session', 'ops', 'keepGoing', 'allow'],
   close: ['session', 'verdict', 'because', 'findings', 'notDone', 'superseded'],
   run: ['file', 'name'],

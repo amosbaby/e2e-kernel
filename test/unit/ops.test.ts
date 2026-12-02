@@ -187,3 +187,55 @@ test('isRef', () => {
   assert.ok(isRef('e2')); assert.ok(isRef('f1e3')); assert.ok(!isRef('#e2'));
   assert.ok(!isRef('e')); assert.ok(!isRef('f1')); assert.ok(!isRef('e2 ')); assert.ok(!isRef('xe2'));
 });
+
+// ---- 校验报全（R23）----
+
+function usageMessage(ops: unknown): string {
+  let message = '';
+  assert.throws(() => validateOps(ops), (e: E2kError) => { message = e.message; return e.code === 'usage'; });
+  return message;
+}
+
+test('validateOps reports one error per bad op, all in a single usage error, and never echoes a value', () => {
+  const leak = 'LEAK'.repeat(5);
+  const m = usageMessage([
+    { op: 'click' }, { op: 'snapshot' }, { op: 'fill', target: 'e1', value: 7 }, { op: 'assert', kind: 'text', target: 'e1', cmp: 'gt', expected: leak },
+    { op: 'goto', url: `ftp://${leak}/`, waitUntil: leak }, { op: 'nope' }, { op: 'wait', for: { ms: 10001 } }, { op: 'screenshot', label: leak },
+  ]);
+  // 第 2 个 op 没错，不出现；其余各一条，按序号排。
+  for (const i of [0, 2, 3, 4, 5, 6, 7]) assert.ok(m.includes(`ops[${i}]`), `ops[${i}] in ${m}`);
+  assert.ok(!m.includes('ops[1]'), m);
+  assert.ok(!m.includes(leak), 'a value is never echoed');
+  assert.ok(m.indexOf('ops[0]') < m.indexOf('ops[2]') && m.indexOf('ops[6]') < m.indexOf('ops[7]'));
+  assert.equal(m.split('；').length, 7);
+});
+
+test('validateOps lists at most 10 errors', () => {
+  const m = usageMessage(Array.from({ length: 30 }, () => ({ op: 'click' })));
+  assert.equal(m.split('；').length, 10);
+  assert.ok(m.includes('ops[9]') && !m.includes('ops[10]'), m);
+});
+
+test('a single bad op keeps its plain message; shape errors on the array itself stay single', () => {
+  assert.equal(usageMessage([{ op: 'snapshot' }, { op: 'click' }]), 'ops[1].target must be a string');
+  assert.equal(usageMessage([]), 'ops must be an array of 1-50 operations');
+});
+
+test('every key added to ops reports through the collector, from different ops at once', () => {
+  const m = usageMessage([
+    { op: 'goto', url: 'http://localhost/', waitUntil: 'idle' }, { op: 'goto', url: 'http://localhost/', timeoutMs: 5 },
+    { op: 'network', urlContains: '' }, { op: 'network', method: 'x'.repeat(11) }, { op: 'network', sinceSeq: 0 }, { op: 'network', limit: 201 },
+    { op: 'wait', for: { idle: 500 }, timeoutMs: 600 },
+  ]);
+  for (const f of ['ops[0].waitUntil', 'ops[1].timeoutMs', 'ops[2].urlContains', 'ops[3].method', 'ops[4].sinceSeq', 'ops[5].limit', 'ops[6].timeoutMs']) assert.ok(m.includes(f), `${f} in ${m}`);
+});
+
+test('wait.for.ms out of range says what to use instead', () => {
+  for (const ms of [10001, -1]) {
+    const m = usageMessage([{ op: 'wait', for: { ms } }]);
+    assert.ok(m.includes('ops[0].for.ms') && m.includes('改用 timeoutMs，或 wait text/target/idle'), m);
+    assert.ok(!m.includes(String(ms)), m);
+  }
+  // 类型不对不是越界：照旧只说类型。
+  assert.ok(!usageMessage([{ op: 'wait', for: { ms: 'x' } }]).includes('改用'));
+});

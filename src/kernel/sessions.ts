@@ -1606,7 +1606,8 @@ export class SessionManager {
       await this.startRecording(s);   // 首屏之前开始录；出错只记警告
       await page.goto(p.url);
       if (this.stopping) throw stopping();
-      const snapshot = await page.snapshot({});
+      // noSnapshot：不读页面树，结果里也不带 snapshot 键（省下首屏那一大段）。
+      const snapshot = p.noSnapshot === true ? undefined : await page.snapshot({});
       if (this.stopping) throw stopping();
       const loc = await page.location();
       // 关停已经开始：不建成会话，由下面的 catch 清理并拒绝。
@@ -1630,7 +1631,7 @@ export class SessionManager {
       const next = wall.blocked !== null ? wall.next : probed === 'mismatch' ? IDENTITY_NEXT : probed === 'unverified' ? IDENTITY_UNVERIFIED_NEXT : wall.next;
       return {
         session: s.id, name: s.name, url: s.url, title: safely(() => redactText(loc.title)), mode: this.sessionMode(s, []), runDir: s.runDir,
-        snapshot: cappedSnapshot(snapshot), ...wall, next, profile: o.profile, borrowed: o.borrowed, identity,
+        ...(snapshot === undefined ? {} : { snapshot: cappedSnapshot(snapshot) }), ...wall, next, profile: o.profile, borrowed: o.borrowed, identity,
         grant: o.grant.host === null || o.grant.mode === null ? null : { mode: o.grant.mode, allow: o.grant.allow.length },
         ...(s.record === null ? {} : { record: copyRecord(s.record) }),
       };

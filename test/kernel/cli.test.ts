@@ -180,6 +180,23 @@ test('open --touch goes through, and the help text lists it', async () => {
   const h = io(); assert.equal(await main(['help'], h), 0); assert.match(h.outText(), /open <url> .*--touch/);
 });
 
+test('open --no-snapshot: --json has no snapshot key, the text output has no tree, the help lists it; --no-snapshot=1 is a usage error', async () => {
+  const j = io(); assert.equal(await main(['open', 'http://localhost:5173/', '--no-snapshot', '--json'], j), 0);
+  const r = JSON.parse(j.outText()) as OpenResult; assert.ok(!('snapshot' in r));
+  const t = io(); assert.equal(await main(['open', 'http://localhost:5173/', '--no-snapshot'], t), 0);
+  assert.match(t.outText(), /s-[0-9a-f]{6}/); assert.ok(!t.outText().includes('[ref=e2]')); assert.ok(!t.outText().includes('undefined'));
+  assert.equal(await main(['open', 'http://localhost:5173/', '--no-snapshot=1'], io()), 2);
+  const h = io(); assert.equal(await main(['help'], h), 0); assert.match(h.outText(), /open <url> .*--no-snapshot/);
+  await call(kernelTmp.home, 'close', { session: r.session });
+});
+
+test('formatOpen prints no tree when the reply has no snapshot (open --no-snapshot, or a reply from before the key)', () => {
+  const open = { session: 's-1', name: 'n', url: 'http://localhost/', title: 't', mode: 'default', runDir: '/r', blocked: null, next: null, profile: 'default', borrowed: false, identity: null } as const;
+  const out = formatOpen(open);
+  assert.ok(!out.includes('undefined') && !out.endsWith('\n') && !out.includes('\n\n'), out);
+  assert.ok(formatOpen({ ...open, snapshot: '- tree' }).endsWith('- tree'));
+});
+
 test('open --record takes no value (--record=1 is a usage error, nothing is sent), and the help text lists it', async () => {
   assert.equal(await main(['open', 'http://localhost:5173/', '--record=1'], io()), 2);
   const h = io(); assert.equal(await main(['help'], h), 0); assert.match(h.outText(), /open <url> .*--record/);
@@ -1185,6 +1202,9 @@ test('makeSend: the kernel saying "unexpected key" after local validation means 
   assert.equal(e.code, 'usage'); assert.equal(e.message, 'params has an unexpected key "x"'); assert.equal(e.next, KERNEL_OLDER);
   const nested = await rejected(unexpectedKey('params.ops[0] has an unexpected key "waitUntil"'));
   assert.equal(nested.next, KERNEL_OLDER);
+  // open --no-snapshot 打到旧内核；新内核报全的多错误消息里夹着 unexpected key 也一样。
+  assert.equal((await rejected(unexpectedKey('params has an unexpected key "noSnapshot"'))).next, KERNEL_OLDER);
+  assert.equal((await rejected(unexpectedKey('params.ops[0].target must be a string；params.ops[2] has an unexpected key "limit"'))).next, KERNEL_OLDER);
 });
 
 test('makeSend: other usage messages, other codes and a kernel-given next are left alone', async () => {

@@ -73,6 +73,7 @@ export const OP_NAMES = Object.keys(KEYS_BY_OP) as OpName[];
 const ALL_OP_KEYS = [...new Set(Object.values(KEYS_BY_OP).flat())];
 
 const IDLE_MIN_SLACK_MS = 500;
+const MAX_WAIT_MS = 10000;
 const WAIT_VARIANTS: readonly (readonly string[])[] = [['text'], ['target', 'state'], ['urlContains'], ['ms'], ['idle']];
 const ALL_WAIT_KEYS = WAIT_VARIANTS.flat();
 
@@ -108,7 +109,13 @@ function waitCond(v: unknown, name: string): WaitCond {
   plainObject(o, name, variant);
   if ('text' in o) return { text: str(o.text, `${name}.text`, { min: 1, max: 500 }) };
   if ('urlContains' in o) return { urlContains: str(o.urlContains, `${name}.urlContains`, { min: 1, max: 500 }) };
-  if ('ms' in o) return { ms: int(o.ms, `${name}.ms`, { min: 0, max: 10000 }) };
+  if ('ms' in o) {
+    // 越界的另给一句出路：长等待改用 timeoutMs 配条件，不靠死等。消息只说字段名，不回显值。
+    if (typeof o.ms === 'number' && Number.isSafeInteger(o.ms) && (o.ms < 0 || o.ms > MAX_WAIT_MS)) {
+      throw new E2kError('usage', `${name}.ms must be between 0 and ${MAX_WAIT_MS}; 改用 timeoutMs，或 wait text/target/idle`);
+    }
+    return { ms: int(o.ms, `${name}.ms`, { min: 0, max: MAX_WAIT_MS }) };
+  }
   if ('idle' in o) return { idle: int(o.idle, `${name}.idle`, { min: 100, max: 10000 }) };   // 安静窗口（毫秒）
   return { target: target(o.target, `${name}.target`), state: oneOf(o.state, `${name}.state`, ['visible', 'hidden'] as const) };
 }
@@ -207,7 +214,23 @@ function validateOp(v: unknown, name: string): Op {
   }
 }
 
+// 报全（R23）：每个 op 校验到第一处错，一批最多列 MAX_REPORTED 个 op 的错，用 `；` 连成一条 usage。
+// 每条都是 validateOp 抛的消息（只有字段名和要求），不回显原值；不是 usage 的错（不该有）原样抛。
+const MAX_REPORTED = 10;
+
 export function validateOps(v: unknown): Op[] {
   if (!Array.isArray(v) || v.length < 1 || v.length > MAX_OPS) throw new E2kError('usage', `ops must be an array of 1-${MAX_OPS} operations`);
-  return v.map((op: unknown, i) => validateOp(op, `ops[${i}]`));
+  const out: Op[] = [];
+  const errors: string[] = [];
+  for (const [i, op] of v.entries()) {
+    try {
+      out.push(validateOp(op, `ops[${i}]`));
+    } catch (e) {
+      if (!(e instanceof E2kError) || e.code !== 'usage') throw e;
+      errors.push(e.message);
+      if (errors.length >= MAX_REPORTED) break;
+    }
+  }
+  if (errors.length > 0) throw new E2kError('usage', errors.join('；'));
+  return out;
 }

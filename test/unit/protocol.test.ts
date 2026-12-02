@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { E2kError, ErrorCode } from '../../src/shared/errors.ts';
 import { isSensitiveKey, redactDeep } from '../../src/shared/redact.ts';
-import { ExitCode, KERNEL_SKIP_KEYS, MAX_LINE_BYTES, MAX_OPS_BYTES, PROTOCOL_VERSION, exitCodeFor, parseRequest, validateParams }
+import { ExitCode, KERNEL_SKIP_KEYS, MAX_LINE_BYTES, MAX_OPS_BYTES, PROTOCOL_FEATURES, PROTOCOL_VERSION, exitCodeFor, parseRequest, validateParams }
   from '../../src/shared/protocol.ts';
 import type { Method } from '../../src/shared/protocol.ts';
 
@@ -14,6 +14,7 @@ test('constants', () => {
   assert.equal(PROTOCOL_VERSION, 1);
   assert.equal(MAX_LINE_BYTES, 1_048_576);
   assert.equal(MAX_OPS_BYTES, 1_000_000);
+  assert.equal(PROTOCOL_FEATURES, 5);   // 每个给协议加请求键的改动 +1：noSnapshot 是第 5 个
 });
 
 test('exit codes', () => {
@@ -30,7 +31,7 @@ test('skip keys are exactly the documented list, and no kernel field name is a s
     'driver', 'capabilities', 'instance', 'actions', 'writes', 'allowed', 'blocked', 'unattributed', 'hosts', 'verdict', 'findings', 'notDone',
     'coverage', 'closedBy', 'start', 'stable', 'via', 'status', 'failed', 'body', 'pageUrl', 'decision', 'targetMode', 'resourceType', 'level', 'text', 'bodyOmitted', 'fromLoginForm', 'bodyUnreadable',
     'profiles', 'profile', 'borrowed', 'state', 'lastLogin', 'at', 'host', 'outputOmitted', 'jsHash', 'hints', 'seq', 'keepGoing', 'graphql', 'summary',
-    'superseded', 'by', 'conflicts', 'failedOp', 'failedTarget', 'byOp', 'byTarget', 'byReadOnly', 'label', 'format', 'mask', 'fullPage', 'idle', 'touch', 'readonly', 'writesBlocked', 'notices', 'refusedSteps', 'headless', 'ranThrough', 'build', 'commit', 'builtAt', 'startedAt', 'features', 'bound', 'pendingApprovals', 'kind', 'ageSec', 'expiresInSec', 'gql', 'names', 'kinds', 'hashes8', 'varNames', 'ms', 'atMs', 'waitUntil', 'timeoutMs', 'opSeq', 'startMs', 'durationMs', 'pagePath', 'vars', 'urlContains', 'sinceSeq', 'limit'];
+    'superseded', 'by', 'conflicts', 'failedOp', 'failedTarget', 'byOp', 'byTarget', 'byReadOnly', 'label', 'format', 'mask', 'fullPage', 'idle', 'touch', 'readonly', 'writesBlocked', 'notices', 'refusedSteps', 'headless', 'ranThrough', 'build', 'commit', 'builtAt', 'startedAt', 'features', 'bound', 'pendingApprovals', 'kind', 'ageSec', 'expiresInSec', 'gql', 'names', 'kinds', 'hashes8', 'varNames', 'ms', 'atMs', 'waitUntil', 'timeoutMs', 'opSeq', 'startMs', 'durationMs', 'pagePath', 'vars', 'urlContains', 'sinceSeq', 'limit', 'noSnapshot'];
   for (const k of kernelFields) assert.ok(!isSensitiveKey(k), k);
 });
 
@@ -166,6 +167,13 @@ test('open takes touch as a boolean and nothing else', () => {
   assert.deepEqual(validateParams('open', { url: 'http://localhost/', touch: true }), { url: 'http://localhost/', touch: true });
   assert.deepEqual(validateParams('open', { url: 'http://localhost/', touch: false }), { url: 'http://localhost/', touch: false });
   for (const touch of ['yes', 1, null, {}, []]) assert.throws(() => validateParams('open', { url: 'http://localhost/', touch }), isUsage, String(touch));
+});
+
+test('open takes noSnapshot as a boolean and nothing else', () => {
+  assert.deepEqual(validateParams('open', { url: 'http://localhost/', noSnapshot: true }), { url: 'http://localhost/', noSnapshot: true });
+  assert.deepEqual(validateParams('open', { url: 'http://localhost/', noSnapshot: false }), { url: 'http://localhost/', noSnapshot: false });
+  assert.deepEqual(validateParams('open', { url: 'http://localhost/' }), { url: 'http://localhost/' });   // 老 CLI 不带这个键
+  for (const noSnapshot of ['yes', 1, null, {}, []]) assert.throws(() => validateParams('open', { url: 'http://localhost/', noSnapshot }), isUsage, String(noSnapshot));
 });
 
 test('open takes readonly as a boolean and nothing else', () => {

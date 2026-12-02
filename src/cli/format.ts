@@ -115,7 +115,7 @@ function recordLines(rec: RecordRecord | null | undefined, started: boolean): st
 
 export function formatOpen(r: OpenResult): string {
   return [...identityLine(r), `${inline(r.session)} ${inline(r.name)} 模式 ${inline(r.mode)}`, `地址 ${inline(r.url)}`, `标题 ${inline(r.title)}`, `记录目录 ${inline(r.runDir)}`,
-    ...openProfileLine(r), ...borrowedLine(r), ...grantLine(r), ...recordLines(r.record, true), ...waitLine(r), block(r.snapshot)].join('\n');
+    ...openProfileLine(r), ...borrowedLine(r), ...grantLine(r), ...recordLines(r.record, true), ...waitLine(r), ...(typeof r.snapshot === 'string' ? [block(r.snapshot)] : [])].join('\n');
 }
 
 export function formatStep(r: StepResult): string {

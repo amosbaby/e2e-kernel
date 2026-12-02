@@ -251,6 +251,19 @@ describe('bad tool calls', () => {
     assert.notEqual(ok.body.error?.code, 'usage', JSON.stringify(ok.body));
   });
 
+  test('open takes noSnapshot: the result has no snapshot key, and the tool matches the CLI', async () => {
+    const o = await tool('open', { url: HOME, name: 'tool-nosnap', noSnapshot: true });
+    assert.equal(o.body.exit, 0); assert.equal(o.isError, false);
+    assert.ok(!('snapshot' in (o.body.result as object)), o.text);
+    const c = await cli(['open', HOME, '--name', 'cli-nosnap', '--no-snapshot']);
+    assert.equal(c.exit, 0);
+    assert.deepEqual(norm(o.body.result, 'tool-nosnap'), norm(c.json, 'cli-nosnap'));
+    const props = (TOOLS.find((t) => t.name === 'open')!.inputSchema as { properties: Record<string, { type?: string }> }).properties;
+    assert.equal(props.noSnapshot?.type, 'boolean');
+    const bad = await tool('open', { url: HOME, noSnapshot: 'yes' }, deps({ send: async () => { throw new Error('should not be called'); } }));
+    assert.deepEqual([bad.body.exit, bad.body.error?.code], [2, 'usage']);
+  });
+
   test('open has no record argument: a recording is a person\'s decision at the CLI, so the tool refuses it before anything reaches the kernel', async () => {
     let sent = 0;
     const r = await tool('open', { url: HOME, record: true }, deps({ send: async () => { sent++; throw new Error('should not be called'); } }));

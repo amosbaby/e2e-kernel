@@ -9,7 +9,7 @@ import { bool, httpUrl, int, oneOf, plainObject, str } from './validate.ts';
 export const PROTOCOL_VERSION = 1;
 // 协议上加了请求键的功能数：每个给协议加键的改动 +1（不按键数）。status 的 build.features 报它；
 // CLI 和内核各带一份，doctor 比两边的数，内核比 CLI 旧时请求里的新键会被它拒绝（unexpected key）。
-export const PROTOCOL_FEATURES = 4;
+export const PROTOCOL_FEATURES = 5;
 export const MAX_LINE_BYTES = 1_048_576;
 export const MAX_OPS_BYTES = 1_000_000;   // CLI 发送前对 ops 的 JSON 文本做的长度上限
 
@@ -52,7 +52,7 @@ export interface Finding { claim: string; basis: string; verdict?: VerdictValue 
 export interface Supersede { failed: number; by: number }
 // profile：`组` 或 `组/槽`（只在协议层校验类型和长度，规范化和选择在内核里做）。
 // allow：只用在不允许的域名上（弹框里列出来，人选「可写」才生效），在别的域名上给是 usage 错误（内核里判）。
-export interface OpenParams { url: string; viewport?: Viewport; name?: string; touch?: boolean; readonly?: boolean; profile?: string; allow?: AllowItem[]; record?: boolean }
+export interface OpenParams { url: string; viewport?: Viewport; name?: string; touch?: boolean; readonly?: boolean; profile?: string; allow?: AllowItem[]; record?: boolean; noSnapshot?: boolean }
 export interface LoginBeginParams { url: string; profile?: string }
 // 放行声明（step 和 open 上提，一律要人批准）：协议层只查形状和长度，规范化（地址写法、operation 名）在内核里做。
 export interface AllowItem { method: string; url: string; operation?: string }
@@ -99,7 +99,9 @@ export const RECORD_VIDEO_FILE = 'video.webm';
 export const RECORD_TRACE_FILE = 'trace.zip';
 
 export interface OpenResult {
-  session: string; name: string; url: string; title: string; mode: Mode; runDir: string; snapshot: string; blocked: 'login' | null; next: string | null;
+  session: string; name: string; url: string; title: string; mode: Mode; runDir: string;
+  snapshot?: string;   // open --no-snapshot 时没有这个键
+  blocked: 'login' | null; next: string | null;
   profile: string;     // 会话用的 profile key（`组` 或 `组@槽`）
   borrowed: boolean;   // 借用了别的组的登录（域名没编组、却指定了某个组的 profile）
   // 身份探针对首屏的结果：组没配身份为 null；前提不满足（页面不在本组的主机上、借用、身份元素 0 个匹配且页面有密码框）为 skipped；mismatch 时会话照样开着，下一次 step 起是 22。
@@ -229,13 +231,14 @@ export function validateParams(method: Method, p: unknown): unknown {
       plainObject(p, 'params', []);
       return {};
     case 'open': {
-      const o = plainObject(p, 'params', ['url', 'viewport', 'name', 'touch', 'readonly', 'profile', 'allow', 'record']);
+      const o = plainObject(p, 'params', ['url', 'viewport', 'name', 'touch', 'readonly', 'profile', 'allow', 'record', 'noSnapshot']);
       const out: OpenParams = { url: httpUrl(o.url, 'params.url') };
       if (o.viewport !== undefined) out.viewport = viewport(o.viewport, 'params.viewport');
       if (o.name !== undefined) out.name = str(o.name, 'params.name', { min: 1, max: 40, pattern: SESSION_NAME });
       if (o.touch !== undefined) out.touch = bool(o.touch, 'params.touch');
       if (o.readonly !== undefined) out.readonly = bool(o.readonly, 'params.readonly');
       if (o.record !== undefined) out.record = bool(o.record, 'params.record');
+      if (o.noSnapshot !== undefined) out.noSnapshot = bool(o.noSnapshot, 'params.noSnapshot');
       if (o.profile !== undefined) out.profile = str(o.profile, 'params.profile', { min: 1, max: MAX_PROFILE_ARG });
       if (o.allow !== undefined) out.allow = list(o.allow, 'params.allow', MAX_ALLOW).map((x, i) => allowItem(x, `params.allow[${i}]`));
       return out;

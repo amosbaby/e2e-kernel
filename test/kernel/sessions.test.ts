@@ -89,6 +89,22 @@ function methodCount(fake: FakeDriver, method: string): number {
   return fake.calls.filter((c) => c.method === method).length;
 }
 
+test('open with noSnapshot returns no snapshot key and never reads the page tree; without it (or with false) nothing changes', async () => {
+  const { sm, fake } = setup();
+  const before = methodCount(fake, 'snapshot');
+  const bare = await sm.open({ url: 'http://localhost:5173/', name: 'bare', noSnapshot: true });
+  assert.ok(!('snapshot' in bare), JSON.stringify(Object.keys(bare)));
+  assert.equal(methodCount(fake, 'snapshot'), before);
+  assert.match(bare.session, /^s-[0-9a-f]{6}$/); assert.equal(bare.url, 'http://localhost:5173/'); assert.equal(bare.blocked, null);
+  const plain = await sm.open({ url: 'http://localhost:5173/', name: 'plain' });
+  const off = await sm.open({ url: 'http://localhost:5173/', name: 'off', noSnapshot: false });
+  assert.equal(plain.snapshot, '- button "Add" [ref=e2]'); assert.equal(off.snapshot, '- button "Add" [ref=e2]');
+  assert.equal(methodCount(fake, 'snapshot'), before + 2);
+  // 会话照常能用：之后的 step 里 snapshot 正常。
+  const step = await sm.step({ session: bare.session, ops: [{ op: 'snapshot' }] });
+  assert.equal(step.results[0]!.outcome, 'ok');
+});
+
 test('open creates a session, a private run dir and a first reading', async () => {
   const { sm, home } = setup();
   const r = await sm.open({ url: 'http://localhost:5173/', name: 'orders' });
