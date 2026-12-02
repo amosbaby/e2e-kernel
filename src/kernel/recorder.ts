@@ -1,7 +1,7 @@
 import type { RequestInfo, Stable } from '../driver/types.ts';
 import type { Op, Target } from '../shared/ops.ts';
 import type { Mode, Outcome, RequestSummary } from '../shared/protocol.ts';
-import { gqlSummary, graphqlKind } from './graphql.ts';
+import { gqlSummary, graphqlKind, varTypes } from './graphql.ts';
 import type { GqlSummary, GraphqlKind } from './graphql.ts';
 import type { AllowedBy, BlockReason, PolicyVerdict } from './write-policy.ts';
 import { REDACTED, redactBody, redactText, redactUrl, safely } from '../shared/redact.ts';
@@ -31,6 +31,7 @@ export interface WriteRecord { id: string; at: string; method: string; url: stri
 export interface ModeChange { at: string; host: string; mode: Mode; reason: 'rule' | 'forced' | 'no-rule' | 'host-choice'; rulesHash: string | null; pendingRulesHash: string | null }
 
 const MAX_REQUESTS = 200;
+const MAX_PAGE_PATH = 200;
 
 const WRITE_METHODS: ReadonlySet<string> = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
@@ -86,6 +87,22 @@ export function toWriteRecord(req: RequestInfo, verdict: PolicyVerdict, ctx: { m
   };
 }
 
+// 发出请求的页面的路径：只取 pathname（没有查询串和片段），脱敏后再截；取不到给 null，脱敏出错给固定标记。
+function pagePathOf(topUrl: string | null): string | null {
+  if (topUrl === null) return null;
+  return safely(() => redactText(new URL(topUrl).pathname)).slice(0, MAX_PAGE_PATH);
+}
+
+// 写请求的变量类型（没有值）；出错同样不能让记录失败，给 null（不带 vars）。
+function varsOf(req: RequestInfo): RequestSummary['vars'] | null {
+  if (!isWrite(req.method)) return null;
+  try {
+    return varTypes(req.body);
+  } catch {
+    return null;
+  }
+}
+
 export class Recorder {
   readonly actions: ActionRecord[] = [];
   readonly writes: WriteRecord[] = [];
@@ -99,6 +116,13 @@ export class Recorder {
   // 按驱动给的请求 id 找回记录。摘要表和 requests 一起只留最近 MAX_REQUESTS 条；写和 writes 一样不删。
   private readonly summaryByRequest = new Map<string, RequestSummary>();
   private readonly writeByRequest = new Map<string, WriteRecord>();
+  // startMs 的零点：会话 open 的时刻；不给时以第一次 addRequest 为 0。startedAt 是摘要开始的时刻（durationMs 用）。
+  private openedAtMs: number | undefined;
+  private readonly startedAt = new WeakMap<RequestSummary, number>();
+
+  constructor(opts?: { openedAt?: Date }) {
+    this.openedAtMs = opts?.openedAt?.getTime();
+  }
 
   // 整场会话从 1 起连续编号。
   nextSeq(): number {
@@ -133,13 +157,22 @@ export class Recorder {
 
   // 每个请求都进 requests；写方法或被拦的请求（不管方法）另进 writes。摘要的 id 由这里生成：它在脱敏的跳过键 id 下面，不能用外来的串。
   addRequest(req: RequestInfo, verdict: PolicyVerdict, ctx: { mode: Mode; targetMode: Mode }, at: Date): void {
+    const startedMs = at.getTime();
+    this.openedAtMs ??= startedMs;
     const summary: RequestSummary = {
       id: `n${++this.requestSeq}`,
       method: safely(() => redactText(req.method)),
       url: safely(() => redactUrl(req.url)),
       status: null,
       resourceType: safely(() => redactText(req.resourceType)),
+      opSeq: this.seq,
+      startMs: Math.max(0, startedMs - this.openedAtMs),
+      durationMs: null,
+      pagePath: pagePathOf(req.topUrl),
     };
+    const vars = varsOf(req);
+    if (vars !== null) summary.vars = vars;
+    this.startedAt.set(summary, startedMs);
     this.requests.push(summary);
     this.summaryByRequest.set(req.id, summary);
     if (this.requests.length > MAX_REQUESTS) this.requests.shift();
@@ -160,10 +193,15 @@ export class Recorder {
 
   // 这个 id 是自己记的才返回 true。摘要已被挤出、又不是写的请求认不出来，返回 false。
   // redirectRefused：驱动在首跳 3xx 时中止了重定向；那条写其实没有跟过去，改记成被拦的 redirected-write。
-  completeRequest(id: string, status: number | null, failed: boolean, redirectRefused?: boolean): boolean {
+  // at：完成的时刻，给了才算 durationMs。
+  completeRequest(id: string, status: number | null, failed: boolean, redirectRefused?: boolean, at?: Date): boolean {
     const summary = this.summaryByRequest.get(id);
     const write = this.writeByRequest.get(id);
-    if (summary !== undefined) summary.status = status;
+    if (summary !== undefined) {
+      summary.status = status;
+      const startedMs = this.startedAt.get(summary);
+      if (at !== undefined && startedMs !== undefined) summary.durationMs = Math.max(0, at.getTime() - startedMs);
+    }
     if (write !== undefined) {
       write.status = status;
       write.failed = failed;

@@ -244,8 +244,14 @@ async function perform(page: Page, op: Exclude<Op, { op: 'fill' }>, seq: number,
       const all = await page.console();
       return { outcome: 'ok', output: all.slice(-MAX_CONSOLE_ENTRIES).map((m) => ({ level: m.level, text: redactCap(m.text, MAX_CONSOLE_TEXT) })) };
     }
-    case 'network':
-      return { outcome: 'ok', output: ctx.recorder.requests.slice(-MAX_NETWORK).map((r) => ({ ...r })) };
+    case 'network': {
+      // 过滤在已脱敏的摘要上做：urlContains 比的是记录里的地址，探不出脱敏掉的值。
+      const method = op.method?.toUpperCase();
+      const hits = ctx.recorder.requests.filter((r) => (method === undefined || r.method.toUpperCase() === method)
+        && (op.urlContains === undefined || r.url.includes(op.urlContains))
+        && (op.sinceSeq === undefined || r.opSeq >= op.sinceSeq));
+      return { outcome: 'ok', output: hits.slice(-(op.limit ?? MAX_NETWORK)).map((r) => ({ ...r })) };
+    }
     case 'click':
       await page.click(op.target);
       return { outcome: 'ok' };

@@ -9,7 +9,7 @@ import { bool, httpUrl, int, oneOf, plainObject, str } from './validate.ts';
 export const PROTOCOL_VERSION = 1;
 // 协议上加了请求键的功能数：每个给协议加键的改动 +1（不按键数）。status 的 build.features 报它；
 // CLI 和内核各带一份，doctor 比两边的数，内核比 CLI 旧时请求里的新键会被它拒绝（unexpected key）。
-export const PROTOCOL_FEATURES = 3;
+export const PROTOCOL_FEATURES = 4;
 export const MAX_LINE_BYTES = 1_048_576;
 export const MAX_OPS_BYTES = 1_000_000;   // CLI 发送前对 ops 的 JSON 文本做的长度上限
 
@@ -59,7 +59,14 @@ export interface AllowItem { method: string; url: string; operation?: string }
 export interface StepParams { session: string; ops: Op[]; keepGoing?: boolean; allow?: AllowItem[] }
 export interface CloseParams { session: string; verdict?: Verdict; findings?: Finding[]; notDone?: string[]; superseded?: Supersede[] }
 export type Outcome = 'ok' | 'match' | 'mismatch' | 'failed' | 'not-run';
-export interface RequestSummary { id: string; method: string; url: string; status: number | null; resourceType: string }
+export type VarType = 'null' | 'empty' | 'str' | 'num' | 'bool' | 'obj' | 'arr';
+// opSeq：记下这条请求时正在执行（或最近执行完）的操作序号，会话还没执行任何操作时是 0；startMs：相对会话 open；
+// durationMs：完成前是 null；pagePath：发出请求的页面的路径（已脱敏，没有查询串和片段），取不到是 null；
+// vars：只有写请求、请求体里有 variables 对象时才有：变量名（已脱敏）→ 值的类型，没有值。老内核的回应没有这几个字段。
+export interface RequestSummary {
+  id: string; method: string; url: string; status: number | null; resourceType: string;
+  opSeq: number; startMs: number; durationMs: number | null; pagePath: string | null; vars?: Record<string, VarType>;
+}
 export interface OpResult {
   index: number; op: Op['op']; outcome: Outcome;
   seq: number;   // 整个会话从 1 起的序号，和记录、报告里的序号一致（未执行的也占号）

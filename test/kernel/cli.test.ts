@@ -223,6 +223,16 @@ test('step text output ends an op line with its duration; a not-run op and a rep
   assert.equal(old.split('\n')[1], '#1 序号1 click 完成');
 });
 
+test('step text output puts start time and duration after a network line; a summary from an older kernel has neither', () => {
+  const base = { session: 's-aaaaaa', tallies: { ok: 1, match: 0, mismatch: 0, failed: 0, notRun: 0 }, exit: 0 as const, blocked: null, next: null, writesBlocked: 0, notices: [] };
+  const sum = { id: 'n1', method: 'POST', url: 'http://localhost/api', status: 201, resourceType: 'fetch', opSeq: 1, startMs: 120, durationMs: 35, pagePath: '/p' };
+  const out = formatStep({ ...base, results: [{ index: 0, op: 'network', outcome: 'ok', seq: 2, ms: 1, atMs: 9, output: [sum, { ...sum, id: 'n2', status: null, durationMs: null }] }] });
+  assert.deepEqual(out.split('\n').slice(2), ['  POST 201 http://localhost/api fetch +120ms 35ms', '  POST - http://localhost/api fetch +120ms -']);
+  const { id, method, url, status, resourceType } = sum;
+  const old = formatStep({ ...base, results: [{ index: 0, op: 'network', outcome: 'ok', seq: 2, ms: 1, atMs: 9, output: [{ id, method, url, status, resourceType }] as never }] });
+  assert.equal(old.split('\n')[2], '  POST 201 http://localhost/api fetch');
+});
+
 test('open on a broken rules file is refused with exit 2 and a pointer to rule list; fixing the file lets it through', async () => {
   await withRules(GOOD_RULES, async (h) => {
     const dialog = fakeDialog(approving);

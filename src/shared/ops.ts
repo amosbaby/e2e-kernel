@@ -15,7 +15,7 @@ export type Op =
   | { op: 'snapshot'; depth?: number }
   | { op: 'text'; target?: Target; max?: number }
   | { op: 'screenshot'; fullPage?: boolean; label?: string; target?: Target; format?: ShotFormat; mask?: Target[] }
-  | { op: 'console' } | { op: 'network' }
+  | { op: 'console' } | { op: 'network'; urlContains?: string; method?: string; sinceSeq?: number; limit?: number }
   | { op: 'click'; target: Target } | { op: 'hover'; target: Target }
   | { op: 'fill'; target: Target; value: string }
   | { op: 'press'; key: string; target?: Target }
@@ -57,7 +57,7 @@ const KEYS_BY_OP: Record<OpName, readonly string[]> = {
   text: ['op', 'target', 'max'],
   screenshot: ['op', 'fullPage', 'label', 'target', 'format', 'mask'],
   console: ['op'],
-  network: ['op'],
+  network: ['op', 'urlContains', 'method', 'sinceSeq', 'limit'],
   click: ['op', 'target'],
   hover: ['op', 'target'],
   fill: ['op', 'target', 'value'],
@@ -167,8 +167,15 @@ function validateOp(v: unknown, name: string): Op {
     case 'screenshot':
       return screenshotOp(o, name);
     case 'console':
-    case 'network':
       return { op };
+    case 'network':
+      return present({
+        op,
+        urlContains: o.urlContains === undefined ? undefined : str(o.urlContains, `${name}.urlContains`, { min: 1, max: 200 }),
+        method: o.method === undefined ? undefined : str(o.method, `${name}.method`, { min: 1, max: 10 }),
+        sinceSeq: optInt('sinceSeq', 1, Number.MAX_SAFE_INTEGER),
+        limit: optInt('limit', 1, 200),
+      });
     case 'click':
     case 'hover':
       return { op, target: target(o.target, `${name}.target`) };

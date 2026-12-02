@@ -1590,7 +1590,7 @@ export class SessionManager {
         id: o.id, name: o.name, nameDir: o.nameDir, dirName: o.dirName, runDir: o.runDir, startedAt: o.startedAt, instance,
         start: { url: p.url, viewport: p.viewport ?? null, touch: p.touch === true, profile: o.profile, borrowed: o.borrowed },
         group: o.group, crossCount: 0, refusedSteps: 0, deniedCount: 0, crossNotices: new Set(), recordNotices: new Set(), refused: new Map(), blockedAddrs: new Map(), frozen: null, declared: [], grant: o.grant, denyAllow: [], denyWriteKeys: new Set(),
-        page, pages: new Map([[page.id, page]]), recorder: new Recorder(),
+        page, pages: new Map([[page.id, page]]), recorder: new Recorder({ openedAt: o.startedAt }),
         record: o.record === null ? null : { level: o.record, video: null, trace: null, warnings: [] }, traceClaimed: o.record === 'trace', recordStopping: null, recordStopFailed: false,
         forced: o.forced, topHost: o.host, pendingHosts: new Set(), lastWall: null,
         pagesOpened: 0, identityConfigured: false, identityChecks: 0, identitySkipped: 0, identityMismatch: null,
@@ -2428,7 +2428,7 @@ export class SessionManager {
 
   private onRequestDone(e: { id: string; status: number | null; failed: boolean; redirectRefused?: true }): void {
     for (const s of this.sessions.values()) {
-      if (s.recorder.completeRequest(e.id, e.status, e.failed, e.redirectRefused)) return;
+      if (s.recorder.completeRequest(e.id, e.status, e.failed, e.redirectRefused, this.deps.now())) return;
     }
     for (const login of this.logins.values()) {
       const line = login.requestIds.get(e.id);

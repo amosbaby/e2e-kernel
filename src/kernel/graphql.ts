@@ -1,6 +1,7 @@
 // 写请求里的 GraphQL 分类：`graphqlKind` 只给报告分组；拦截只用 `isStrictQuery`（和 `isPersistedOnly`，它只决定拦截的原因）。输入是驱动给的原始请求体（已被截到 MAX_BODY 字节）。
 // 原则：拿不准一律给 'unknown'，绝不把拿不准的判成 'query'；返回值只是这四个词或 null，不带体里的任何内容。
 
+import type { VarType } from '../shared/protocol.ts';
 import { redactText, safely } from '../shared/redact.ts';
 
 export type GraphqlKind = 'query' | 'mutation' | 'subscription' | 'unknown';
@@ -527,7 +528,7 @@ function addUnique<T>(list: T[], v: T): void {
 }
 
 // 先脱敏再截断：从串的中间被截成两半的 token 不会漏过脱敏。出错给固定标记。
-function summaryName(raw: string): string {
+export function summaryName(raw: string): string {
   return safely(() => redactText(raw.slice(0, SUMMARY_REDACT_INPUT))).slice(0, SUMMARY_MAX_TEXT);
 }
 
@@ -564,4 +565,39 @@ function persistedOnlyHash(o: Record<string, unknown>): string | null {
   const pq = isRecord(o.extensions) ? o.extensions.persistedQuery : undefined;
   if (!isRecord(pq) || (typeof o.query === 'string' && !BLANK_QUERY.test(o.query))) return null;
   return typeof pq.sha256Hash === 'string' && SHA256_HEX.test(pq.sha256Hash) ? pq.sha256Hash.toLowerCase() : null;
+}
+
+// ---- 网络摘要里的变量类型（R20） ----
+
+const MAX_VAR_TYPES = 30;
+
+function varTypeOf(v: unknown): VarType {
+  if (v === null || v === undefined) return 'null';
+  if (typeof v === 'string') return v === '' ? 'empty' : 'str';
+  if (typeof v === 'number') return 'num';
+  if (typeof v === 'boolean') return 'bool';
+  return Array.isArray(v) ? 'arr' : 'obj';
+}
+
+// 请求体是 JSON（单个或数组）、某一项有 variables 对象时：变量名（和 varNames 一样先脱敏再截断）对应值的类型，最多 30 个，
+// 同名（脱敏截断后）取先出现的；值一律不进来。没有变量、不是 JSON、体超过 64 KiB（解析不了）都是 null。
+export function varTypes(body: string | null): Record<string, VarType> | null {
+  if (body === null) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(body.length > SUMMARY_BODY_CHARS ? body.slice(0, SUMMARY_BODY_CHARS) : body);
+  } catch {
+    return null;
+  }
+  const seen = new Map<string, VarType>();
+  for (const o of Array.isArray(value) ? value : [value]) {
+    if (!isRecord(o) || !isRecord(o.variables)) continue;
+    for (const [k, v] of Object.entries(o.variables)) {
+      if (seen.size >= MAX_VAR_TYPES) break;
+      const name = summaryName(k);
+      if (!seen.has(name)) seen.set(name, varTypeOf(v));
+    }
+  }
+  // fromEntries 用 CreateDataProperty：名字叫 __proto__ 也只是个普通键。
+  return seen.size === 0 ? null : Object.fromEntries(seen);
 }

@@ -10,6 +10,7 @@ import { tally } from '../../src/shared/protocol.ts';
 import type { ExecCtx } from '../../src/kernel/executor.ts';
 import { Recorder, isWrite, toWriteRecord } from '../../src/kernel/recorder.ts';
 import type { PolicyVerdict } from '../../src/kernel/write-policy.ts';
+import { validateOps } from '../../src/shared/ops.ts';
 import type { Op } from '../../src/shared/ops.ts';
 import { REDACTED, redactText } from '../../src/shared/redact.ts';
 import { FakeDriver } from '../support/fake-driver.ts';
@@ -630,6 +631,101 @@ test('network returns the 50 most recent requests and the recorder keeps 200', a
   assert.equal(list.length, 50); assert.equal(list[0].url, 'http://localhost/r211'); assert.equal(list[49].url, 'http://localhost/r260');
   assert.equal(recorder.completeRequest('r1', 200, false), false);   // 摘要已被挤出，也不是写
   assert.equal(recorder.completeRequest('r260', 204, false), true); assert.equal(recorder.requests[199].status, 204);
+});
+
+// ---- network：过滤、耗时、页面路径、变量类型（R20） ----
+
+type Net = { id: string; method: string; url: string; status: number | null; opSeq: number; startMs: number; durationMs: number | null; pagePath: string | null; vars?: Record<string, string> };
+
+test('network without the new keys behaves as before: the 50 most recent, and the op validates to just the name', async () => {
+  assert.deepEqual(validateOps([{ op: 'network' }]), [{ op: 'network' }]);
+  for (let i = 1; i <= 60; i++) recorder.addRequest({ ...req('GET', `http://localhost/r${i}`, null), id: `r${i}` }, PASS, DEFAULT_CTX, now);
+  const [net] = await runOps(page, validateOps([{ op: 'network' }]), ctx);
+  const list = net.output as Net[];
+  assert.equal(list.length, 50); assert.equal(list[0].url, 'http://localhost/r11');
+});
+
+test('network filters by method and urlContains, then keeps only the most recent limit', async () => {
+  const add = (id: string, method: string, url: string): void => recorder.addRequest({ ...req(method, url, null), id }, PASS, DEFAULT_CTX, now);
+  add('a', 'POST', 'http://localhost/graphql?op=1'); add('b', 'GET', 'http://localhost/graphql?op=2'); add('c', 'POST', 'http://localhost/api/items');
+  add('d', 'POST', 'http://localhost/graphql?op=3'); add('e', 'POST', 'http://localhost/graphql?op=4');
+  const run = async (op: Op): Promise<string[]> => ((await runOps(page, [op], ctx))[0].output as Net[]).map((r) => r.url);
+  assert.deepEqual(await run({ op: 'network', method: 'POST', urlContains: 'graphql', limit: 2 }), ['http://localhost/graphql?op=3', 'http://localhost/graphql?op=4']);
+  assert.deepEqual(await run({ op: 'network', method: 'post', urlContains: 'graphql' }),
+    ['http://localhost/graphql?op=1', 'http://localhost/graphql?op=3', 'http://localhost/graphql?op=4']);
+  assert.deepEqual(await run({ op: 'network', urlContains: 'api/' }), ['http://localhost/api/items']);
+  assert.deepEqual(await run({ op: 'network', limit: 1 }), ['http://localhost/graphql?op=4']);
+  assert.deepEqual(await run({ op: 'network', urlContains: 'nothing-matches' }), []);
+});
+
+test('network urlContains matches the redacted address, so it cannot probe a value the record hides', async () => {
+  recorder.addRequest({ ...req('GET', `http://localhost/cb?code=${jwt}`, null), id: 'r1' }, PASS, DEFAULT_CTX, now);
+  const [hit] = await runOps(page, [{ op: 'network', urlContains: jwt.slice(0, 20) }], ctx);
+  assert.deepEqual(hit.output, []);
+  const [all] = await runOps(page, [{ op: 'network' }], ctx);
+  assert.ok(!JSON.stringify(all.output).includes('eyJ'));
+});
+
+test('network sinceSeq keeps requests seen during or after that operation (opSeq)', async () => {
+  const add = (id: string): void => recorder.addRequest({ ...req('GET', `http://localhost/${id}`, null), id }, PASS, DEFAULT_CTX, now);
+  add('before');                                  // 还没执行任何操作：opSeq 0
+  recorder.nextSeq(); add('x'); add('y');         // 操作 1 期间
+  recorder.nextSeq(); recorder.nextSeq(); add('z');   // 操作 3 期间
+  const [all] = await runOps(page, [{ op: 'network' }], ctx);
+  assert.deepEqual((all.output as Net[]).map((r) => [r.url.slice(17), r.opSeq]), [['before', 0], ['x', 1], ['y', 1], ['z', 3]]);
+  const [since] = await runOps(page, [{ op: 'network', sinceSeq: 3 }], ctx);
+  assert.deepEqual((since.output as Net[]).map((r) => r.url), ['http://localhost/z']);
+  const [first] = await runOps(page, [{ op: 'network', sinceSeq: 1 }], ctx);
+  assert.deepEqual((first.output as Net[]).map((r) => r.url.slice(17)), ['x', 'y', 'z']);
+});
+
+test('network summaries carry startMs (from the session open), durationMs (null until done) and the redacted page path', async () => {
+  const opened = new Date(now.getTime() - 1000);
+  recorder = new Recorder({ openedAt: opened });
+  ctx = { ...ctx, recorder, openedAt: opened };
+  recorder.addRequest({ ...req('GET', 'http://localhost/a', null), id: 'r1', topUrl: `http://localhost/app/orders/${jwt}/edit?sid=s9#frag` }, PASS, DEFAULT_CTX, now);
+  recorder.addRequest({ ...req('GET', 'http://localhost/b', null), id: 'r2' }, PASS, DEFAULT_CTX, new Date(now.getTime() + 40));
+  assert.equal(recorder.completeRequest('r1', 200, false, undefined, new Date(now.getTime() + 250)), true);
+  const [net] = await runOps(page, [{ op: 'network' }], ctx);
+  const [a, b] = net.output as Net[];
+  assert.equal(a.startMs, 1000); assert.equal(a.durationMs, 250); assert.equal(a.status, 200);
+  assert.equal(b.startMs, 1040); assert.equal(b.durationMs, null); assert.equal(b.pagePath, null);
+  assert.ok(a.pagePath!.startsWith('/app/orders/')); assert.ok(a.pagePath!.endsWith('/edit'));
+  for (const gone of ['eyJ', 's9', 'frag', '?']) assert.ok(!a.pagePath!.includes(gone), gone);
+});
+
+test('without openedAt the first request is time zero, and completeRequest without a time leaves durationMs null', () => {
+  recorder.addRequest({ ...req('GET', 'http://localhost/a', null), id: 'r1' }, PASS, DEFAULT_CTX, now);
+  recorder.addRequest({ ...req('GET', 'http://localhost/b', null), id: 'r2' }, PASS, DEFAULT_CTX, new Date(now.getTime() + 30));
+  recorder.completeRequest('r1', 200, false);
+  assert.deepEqual(recorder.requests.map((r) => [r.startMs, r.durationMs]), [[0, null], [30, null]]);
+});
+
+test('a write request summary lists its variables by type only, never a value; names are redacted then cut', async () => {
+  const secretValue = 'v-' + 'value-93817';
+  const body = JSON.stringify({ query: 'mutation M($a: ID) { m }', variables: { assetId: '', n: 1, o: {}, s: secretValue, b: false, z: null, l: [1], [jwt]: 'x' } });
+  recorder.addRequest({ ...req('POST', 'http://localhost/graphql', body), id: 'w1' }, PASS, DEFAULT_CTX, now);
+  recorder.addRequest({ ...req('GET', 'http://localhost/graphql?v=1', null), id: 'g1' }, PASS, DEFAULT_CTX, now);
+  const [net] = await runOps(page, [{ op: 'network' }], ctx);
+  const [w, g] = net.output as Net[];
+  const keys = Object.keys(w.vars!);
+  assert.deepEqual(keys.filter((k) => !k.includes(REDACTED)), ['assetId', 'n', 'o', 's', 'b', 'z', 'l']);
+  assert.equal(keys.length, 8);
+  assert.deepEqual(Object.values(w.vars!), ['empty', 'num', 'obj', 'str', 'bool', 'null', 'arr', 'str']);
+  assert.equal(g.vars, undefined);
+  const text = JSON.stringify(net.output);
+  for (const gone of [secretValue, jwt, 'eyJ', 'mutation']) assert.ok(!text.includes(gone), gone);
+});
+
+test('the variable-type record is capped at 30 names, and a body without a variables object gets none', () => {
+  const many = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`v${i}`, i]));
+  recorder.addRequest({ ...req('POST', 'http://localhost/api/a', JSON.stringify({ variables: many })), id: 'w1' }, PASS, DEFAULT_CTX, now);
+  recorder.addRequest({ ...req('POST', 'http://localhost/api/b', JSON.stringify({ variables: [1] })), id: 'w2' }, PASS, DEFAULT_CTX, now);
+  recorder.addRequest({ ...req('POST', 'http://localhost/api/c', 'not json'), id: 'w3' }, PASS, DEFAULT_CTX, now);
+  recorder.addRequest({ ...req('POST', 'http://localhost/api/d', JSON.stringify({ variables: JSON.parse('{"__proto__":1}') })), id: 'w4' }, PASS, DEFAULT_CTX, now);
+  assert.equal(Object.keys(recorder.requests[0].vars!).length, 30);
+  assert.equal(recorder.requests[1].vars, undefined); assert.equal(recorder.requests[2].vars, undefined);
+  assert.deepEqual(Object.entries(recorder.requests[3].vars!), [['__proto__', 'num']]);
 });
 
 test('completeRequest finds a write after its summary has left the request list', () => {

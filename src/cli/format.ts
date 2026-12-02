@@ -4,7 +4,7 @@ import type { ProfileInfo } from '../kernel/profiles.ts';
 import type { Rule, RulesFile } from '../kernel/rules.ts';
 import type { StatusResult } from '../kernel/server.ts';
 import { conflictText } from '../shared/protocol.ts';
-import type { CloseResult, OpResult, OpenResult, RecordRecord, StepResult, Tallies, VerdictValue } from '../shared/protocol.ts';
+import type { CloseResult, OpResult, OpenResult, RecordRecord, RequestSummary, StepResult, Tallies, VerdictValue } from '../shared/protocol.ts';
 import { redactText } from '../shared/redact.ts';
 
 // CLI 的紧凑文本输出。打印的内容都来自内核的回应（内核已经脱敏），这里只排版，不加回任何调用方给的原值。
@@ -51,12 +51,18 @@ function tallyText(t: Tallies): string {
   return `相符 ${t.match} / 不符 ${t.mismatch} / 执行失败 ${t.failed} / 未执行 ${t.notRun}`;
 }
 
+// 老内核的摘要没有这几个字段：没有就不加。耗时没出来（请求还没完成）写 -。
+function requestTiming(x: RequestSummary): string {
+  if (typeof x.startMs !== 'number') return '';
+  return ` +${x.startMs}ms ${typeof x.durationMs === 'number' ? `${x.durationMs}ms` : '-'}`;
+}
+
 function outputText(output: NonNullable<OpResult['output']>): string {
   if (typeof output === 'string') return indent(output);
   if (output.length === 0) return '  （无）';
   return output.map((x) => ('level' in x
     ? `  [${inline(x.level)}] ${inline(x.text)}`
-    : `  ${inline(x.method)} ${x.status ?? '-'} ${inline(x.url)} ${inline(x.resourceType)}`)).join('\n');
+    : `  ${inline(x.method)} ${x.status ?? '-'} ${inline(x.url)} ${inline(x.resourceType)}${requestTiming(x)}`)).join('\n');
 }
 
 function opLine(r: OpResult): string {

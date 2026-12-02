@@ -121,6 +121,28 @@ test('goto takes an optional waitUntil and a timeoutMs of 1000..60000; without t
   assert.throws(() => validateOps([{ op: 'goto', url: 'https://example.com/', waitUntil: 'idle' }]), (e: E2kError) => e.code === 'usage' && e.message.includes('ops[0].waitUntil') && !e.message.includes('idle'));
 });
 
+test('network takes urlContains, method, sinceSeq and limit; a bare network op stays a bare op', () => {
+  const ops = [
+    { op: 'network', urlContains: 'graphql', method: 'POST', sinceSeq: 3, limit: 2 },
+    { op: 'network', urlContains: 'x'.repeat(200) }, { op: 'network', method: 'DELETE' }, { op: 'network', sinceSeq: 1 },
+    { op: 'network', limit: 1 }, { op: 'network', limit: 200 }, { op: 'network' },
+  ];
+  assert.deepEqual(validateOps(ops), ops);
+  assert.deepEqual(Object.keys(validateOps([{ op: 'network' }])[0]!), ['op']);
+  const secret = 'leak-' + 'canary-77';
+  for (const [bad, field] of [
+    [{ urlContains: 'x'.repeat(201) }, 'urlContains'], [{ urlContains: 5 }, 'urlContains'], [{ urlContains: '' }, 'urlContains'],
+    [{ method: 'M'.repeat(11) }, 'method'], [{ method: 1 }, 'method'], [{ method: '' }, 'method'],
+    [{ sinceSeq: 0 }, 'sinceSeq'], [{ sinceSeq: 1.5 }, 'sinceSeq'], [{ sinceSeq: '3' }, 'sinceSeq'],
+    [{ limit: 0 }, 'limit'], [{ limit: 201 }, 'limit'], [{ limit: 2.5 }, 'limit'], [{ limit: '5' }, 'limit'],
+    [{ depth: 3 }, 'depth'],
+  ] as [Record<string, unknown>, string][]) {
+    assert.throws(() => validateOps([{ op: 'network', ...bad }]), (e: E2kError) => e.code === 'usage' && e.message.includes('ops[0]') && e.message.includes(field) && !e.message.includes('canary-77'), JSON.stringify(bad).slice(0, 80));
+  }
+  assert.throws(() => validateOps([{ op: 'network', urlContains: secret + 'x'.repeat(200) }]), (e: E2kError) => !e.message.includes(secret));
+  assert.throws(() => validateOps([{ op: 'console', limit: 5 }]), isUsage);
+});
+
 test('validateOps rejects unknown keys inside nested objects', () => {
   for (const b of [
     [{ op: 'wait', for: { text: 'a', extra: 1 } }],

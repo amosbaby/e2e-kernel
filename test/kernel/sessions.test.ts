@@ -713,6 +713,22 @@ test('step results carry ms and atMs; atMs counts from the session open, not fro
   assert.ok(a[1]!.atMs > a[0]!.atMs && b[0]!.atMs > a[1]!.atMs);
 });
 
+test('network in a session: startMs counts from the session open, durationMs from the completion, opSeq from the step', async () => {
+  let t = Date.parse('2026-12-02T10:00:00Z');
+  const { sm, fake } = setup({ now: () => new Date(t += 100) });
+  const { session, pageId } = await opened(sm, fake);
+  await sm.step({ session, ops: [{ op: 'snapshot' }] });
+  await fake.emitRequest({ id: 'r1', pageId, method: 'POST', url: 'http://localhost:5173/api/items', body: '{"variables":{"n":1}}', contentType: 'application/json', topUrl: 'http://localhost:5173/items?x=1' });
+  await fake.emitRequest({ id: 'r2', pageId, method: 'GET', url: 'http://localhost:5173/api/other' });
+  fake.emitRequestDone('r1', 201);
+  const r = await sm.step({ session, ops: [{ op: 'network', sinceSeq: 1 }] });
+  const list = r.results[0]!.output as { url: string; opSeq: number; startMs: number; durationMs: number | null; pagePath: string | null; vars?: Record<string, string> }[];
+  assert.deepEqual(list.map((x) => [x.url.slice(21), x.opSeq]), [['/api/items', 1], ['/api/other', 1]]);
+  assert.ok(list[0]!.startMs > 0, 'startMs is relative to the session open, not to the first request');
+  assert.ok(list[0]!.durationMs !== null && list[0]!.durationMs > 0 && list[1]!.durationMs === null);
+  assert.deepEqual([list[0]!.pagePath, list[0]!.vars], ['/items', { n: 'num' }]);
+});
+
 test('step reports exit 20 on a login wall; 20 beats 11 and 10; tallies stay as they were', async () => {
   const { sm } = setup({ extraPages: WALL_PAGES });
   const wall = await sm.open({ url: WALL });
