@@ -1240,6 +1240,24 @@ test('a popup of a read-only session is read-only even when its own top host is 
   assert.equal(readResult((await sm.close({ session: r.session })).runDir).writes.blocked[0]!.mode, 'readonly');
 });
 
+test('a popup on a read-only host cannot post a native form to a default host', async () => {
+  const { sm, fake } = setupRo(['ro.example.com']);   // ro.example.com 只读，其余默认
+  const r = await sm.open({ url: 'http://app.example.org/' }); const pageId = fake.openPages().at(-1)!;   // 主页面在默认主机
+  const popup = fake.emitPopup(pageId, 'about:blank');
+  const form = (id: string, initiatorUrl: string | null) => fake.emitRequest({ id, pageId: popup.id, method: 'POST', url: 'http://app.example.org/submit', isNavigation: true, topFrame: true,
+    topUrl: 'http://app.example.org/submit', initiatorUrl, body: 'a=1', contentType: 'application/x-www-form-urlencoded' });
+  const blocked = await form('pf1', 'http://ro.example.com/form');                              // 弹窗停在只读主机上
+  assert.equal(blocked.action, 'fulfill'); assert.equal((blocked as { status: number }).status, 403);
+  const closed = readResult((await sm.close({ session: r.session })).runDir);
+  assert.deepEqual(closed.writes.blocked.map((w) => w.reason), ['method']);
+  // 对照：发起页在默认主机上时放行
+  const ok = await sm.open({ url: 'http://app.example.org/', name: 'ctl' }); const okPage = fake.openPages().at(-1)!;
+  const popup2 = fake.emitPopup(okPage, 'about:blank');
+  assert.equal((await fake.emitRequest({ id: 'pf2', pageId: popup2.id, method: 'POST', url: 'http://app.example.org/submit', isNavigation: true, topFrame: true,
+    topUrl: 'http://app.example.org/submit', initiatorUrl: 'http://app.example.org/form', body: 'a=1', contentType: 'application/x-www-form-urlencoded' })).action, 'continue');
+  await sm.close({ session: ok.session });
+});
+
 test('a cross-host native form POST from a read-only page is blocked, and the session stays on the old host', async () => {
   const { sm, fake } = setupRo(); const r = await sm.open({ url: RO }); const pageId = fake.openPages().at(-1)!;
   const post = await fake.emitRequest({ pageId, method: 'POST', url: 'http://localhost:5173/submit', isNavigation: true, topFrame: true, topUrl: 'http://localhost:5173/submit',

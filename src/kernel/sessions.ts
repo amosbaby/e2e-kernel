@@ -2153,7 +2153,10 @@ export class SessionManager {
     // 目标主机：顶层导航走 nav:true（借用不放行去那里的顶层导航，R2），子请求走 nav:false（借用的组里的 deny 主机按只读判）。
     const nav = req.isNavigation && req.topFrame;
     const targets = [...this.groupTargets(s.group, host, topHost), ...(targetMode === 'denied' ? [host] : [])];
-    const mode = this.sessionMode(s, nav ? [] : targets, [topHost, ...(nav ? targets : [])]);
+    // 弹窗（非主页面）的顶层导航：topUrl 是导航目标，不是弹窗所在的页；弹窗现在停在哪（发起页）也要按它的模式并进来（R5）。
+    // 发起页未知时退回 topUrl（不放宽）。主页面的发起页已经由上面的 converge 并进 topHost。
+    const popupFrom = nav && !isMain ? [hostOf(req.initiatorUrl ?? req.topUrl ?? req.url)] : [];
+    const mode = this.sessionMode(s, nav ? [] : targets, [topHost, ...popupFrom, ...(nav ? targets : [])]);
     const verdict: PolicyVerdict = this.deps.policy.decide(req, this.policyCtx(mode, s.group, host, true, this.declaredFor(s)));
     s.recorder.addRequest(req, verdict, { mode, targetMode }, this.deps.now());
     if (req.isNavigation && req.topFrame) s.recorder.addHost(host, targetMode);
