@@ -124,6 +124,7 @@ interface Session {
   readonly record: RecordRecord | null;
   traceClaimed: boolean;
   recordStopping: Promise<void> | null;      // 录制的停止（收尾，或页面离开默认模式）已经开始：只做一次，后来的调用等同一个结果
+  recordStopFailed: boolean;                 // 停录自己放弃了（视频或 trace 停出错，或 30 秒超时）：录制可能还在跑。之后每一次离开默认模式的顶层导航都中止（失败关闭）
   readonly forced: boolean;                  // open --readonly：不管规则，整场会话只读
   topHost: string;                           // 主页面已确认的顶层主机（URL.hostname）：模式跟着页面走，只在有「已提交」的证据时更新
   // 已放行、但还没有证据说明提交了的顶层导航目标（下载、204、没人看见的重定向都可能让导航根本没提交）：
@@ -1491,7 +1492,7 @@ export class SessionManager {
         start: { url: p.url, viewport: p.viewport ?? null, touch: p.touch === true, profile: o.profile, borrowed: o.borrowed },
         group: o.group, crossCount: 0, refusedSteps: 0, deniedCount: 0, crossNotices: new Set(), recordNotices: new Set(), refused: new Map(), frozen: null, declared: [], grant: o.grant, denyAllow: [], denyWriteKeys: new Set(),
         page, pages: new Map([[page.id, page]]), recorder: new Recorder(),
-        record: o.record === null ? null : { level: o.record, video: null, trace: null, warnings: [] }, traceClaimed: o.record === 'trace', recordStopping: null,
+        record: o.record === null ? null : { level: o.record, video: null, trace: null, warnings: [] }, traceClaimed: o.record === 'trace', recordStopping: null, recordStopFailed: false,
         forced: o.forced, topHost: o.host, pendingHosts: new Set(), lastWall: null,
         pagesOpened: 0, identityConfigured: false, identityChecks: 0, identitySkipped: 0, identityMismatch: null,
         url: '', state: 'opening', gone: false, lastActive: 0, timer: undefined, finished: undefined,
@@ -1646,10 +1647,19 @@ export class SessionManager {
     const recording = [...this.sessions.values()].filter((x) => x.record !== null && x.instance === inst);
     if (recording.length === 0) return null;
     const owner = req.pageId === null ? undefined : this.sessionOfPage(req.pageId);
-    const targets = owner === undefined ? recording.filter((x) => x.traceClaimed) : recording.filter((x) => x === owner);
-    const extra = [httpHostOrNull(req.topUrl), req.isNavigation && req.topFrame ? httpHostOrNull(req.url) : null].filter((h): h is string => h !== null);
+    // 归不到会话的请求：trace 还独占着实例的会话，和停录放弃了（trace 可能还在录、独占已放掉）的会话
+    const targets = owner === undefined ? recording.filter((x) => x.traceClaimed || x.recordStopFailed) : recording.filter((x) => x === owner);
+    const target = req.isNavigation && req.topFrame ? httpHostOrNull(req.url) : null;
+    const extra = [httpHostOrNull(req.topUrl), target].filter((h): h is string => h !== null);
+    // 这次请求是顶层导航，目标主机不在默认模式（不解析的主机 resolve 给 readonly，失败关闭）：停录放弃了的会话，它就不放行
+    const leaves = target !== null && this.deps.modes.resolve(target) !== 'default';
     const halted = targets.flatMap((x) => { const p = this.haltRecordingIfLeft(x, extra, attempted); return p === null ? [] : [{ x, p }]; });
-    return halted.length === 0 ? null : { hold: Promise.all(halted.map((h) => h.p)).then(() => undefined), sessions: halted.map((h) => h.x) };
+    if (halted.length === 0) return null;
+    const hold = Promise.all(halted.map(async (h) => {
+      await h.p;
+      if (leaves && h.x.recordStopFailed) throw new DriverError('timeout', 'recording stop gave up');   // 和等停超时同一条路：中止导航，同一句警告和提示
+    })).then(() => undefined);
+    return { hold, sessions: halted.map((h) => h.x) };
   }
 
   // 等停录超时：这次导航不放行（失败关闭），警告和提示各记一次；警告进报告，提示在下一次 step 的 notices 里。
@@ -1694,6 +1704,7 @@ export class SessionManager {
         try {
           await within(s.page.stopVideo(), RECORD_STOP_MS);
         } catch (e) {
+          s.recordStopFailed = true;
           if (keep) rec.warnings.push(`视频没有正常停下，文件可能不完整：${firstLine(e)}`);
         }
         if (!keepFile(path)) {
@@ -1706,6 +1717,7 @@ export class SessionManager {
         try {
           await within(s.instance.stopTrace(path), RECORD_STOP_MS);
         } catch (e) {
+          s.recordStopFailed = true;
           if (keep) rec.warnings.push(`trace 没有正常停下：${firstLine(e)}`);
         }
         if (!keepFile(path)) {
@@ -1825,7 +1837,8 @@ export class SessionManager {
     try {
       const decision = this.decideRequest(req, inst);
       // 放行的请求会把页面带到非默认模式的主机上：先让录制停下（最多等 RECORD_HOLD_MS），那个主机的内容就不会进视频和 trace。
-      // 等不到（超时，或停录本身出错）就中止这次导航：goto 触发的动作失败，click 触发的动作已完成，靠 notices 和 record.warnings 让人看到。
+      // 等不到（等停超过 recordHoldMs），或停录自己放弃了（视频或 trace 停出错、30 秒超时：录制可能还在跑，记在 recordStopFailed 上，
+      // 之后每一次离开默认模式的顶层导航都同样中止；不离开的不受影响），就中止这次导航：goto 触发的动作失败，click 触发的动作已完成，靠 notices 和 record.warnings 让人看到。
       if (decision.action === 'continue') {
         const held = this.haltOnLeaving(req, inst, false);
         if (held === null) return decision;
@@ -1840,7 +1853,7 @@ export class SessionManager {
       }
       // 被拦下的顶层导航里，去不允许的域名的也停录（页面没离开，但试图去了那里：这样的会话不再录；不用等，导航本来就被拦了）。
       const target = req.isNavigation && req.topFrame ? httpHostOrNull(req.url) : null;
-      if (target !== null && this.deps.modes.resolve(target) === 'denied') void this.haltOnLeaving(req, inst, true);
+      if (target !== null && this.deps.modes.resolve(target) === 'denied') this.haltOnLeaving(req, inst, true)?.hold.catch(() => undefined);   // 导航本来就被拦了，不用等；停录放弃时 hold 会拒绝，这里不需要
       return decision;
     } catch (e) {
       this.logFailure(null, '处理请求', e);

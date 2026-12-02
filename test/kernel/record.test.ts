@@ -459,11 +459,11 @@ test('a rule change that turns the page\'s own host read-only stops the recordin
   assert.match((await sm.close({ session: opened.session })).record?.stopped?.host ?? '', /^localhost$/);
 });
 
-test('trouble while stopping because of a navigation is a warning: the navigation still goes through, the session works, and close writes the report', async () => {
+test('trouble while stopping because of a navigation is a warning and the navigation is aborted (the trace may still be recording); close still writes the report', async () => {
   const { sm, fake, opened, pageId } = await openWithModes();
   fake.recordFails.add('video-stop');
   fake.recordFails.add('trace-stop');
-  assert.equal((await fake.emitRequest(nav(pageId, RO_URL))).action, 'continue');
+  assert.equal((await fake.emitRequest(nav(pageId, RO_URL))).action, 'abort');
   assert.equal((await sm.step({ session: opened.session, ops: [{ op: 'snapshot' }] })).exit, 0);
   const closed = await sm.close({ session: opened.session });
   const rec = resultOf(closed.runDir).start.record!;
@@ -518,6 +518,48 @@ test('the recording cannot stop in time: a click that triggers the same navigati
   const closed = await sm.close({ session: opened.session });
   assert.ok(closed.record?.warnings.includes(HOLD_TIMEOUT));
   assert.ok(resultOf(closed.runDir).start.record!.warnings.includes(HOLD_TIMEOUT));
+});
+
+// ---- 停录自己放弃（出错或 30 秒超时）：之后每一次离开默认模式的顶层导航都中止（失败关闭），不离开的照常放行 ----
+
+const OTHER_URL = 'http://localhost:5173/other';
+const gaveUpPages: Record<string, FakePageSpec> = { ...slowStopPages, [OTHER_URL]: { navRequest: true } };
+
+test('the stop gave up (stopTrace rejected): the leaving goto is aborted, a retry is aborted too, the stop is not tried again, and a goto that stays in the default mode still goes through', async () => {
+  const { sm, fake, opened } = await openWithModes('视频和 trace', {}, { pages: gaveUpPages });
+  fake.recordFails.add('trace-stop');
+  const first = await sm.step({ session: opened.session, ops: [{ op: 'goto', url: RO_URL }] });
+  assert.equal(first.results[0]!.outcome, 'failed');
+  assert.equal(first.exit, 11);
+  assert.ok(first.notices.includes(HOLD_TIMEOUT), 'the same sentence as for a stop that timed out');
+  await assertStillHome(sm, opened.session);
+  assert.deepEqual(instanceOf(fake).traceCalls, ['start', 'stop']);
+  const retry = await sm.step({ session: opened.session, ops: [{ op: 'goto', url: RO_URL }] });
+  assert.equal(retry.results[0]!.outcome, 'failed', 'the retry is aborted although the stop is long over');
+  assert.equal(retry.exit, 11);
+  assert.ok(retry.notices.includes(HOLD_TIMEOUT));
+  await assertStillHome(sm, opened.session);
+  assert.deepEqual(instanceOf(fake).traceCalls, ['start', 'stop'], 'the stop is not tried again');
+  const stay = await sm.step({ session: opened.session, ops: [{ op: 'goto', url: OTHER_URL }] });
+  assert.equal(stay.results[0]!.outcome, 'ok', 'a navigation that does not leave the default mode is not blocked');
+  assert.equal(stay.notices.includes(HOLD_TIMEOUT), false);
+  const closed = await sm.close({ session: opened.session });
+  assert.deepEqual(closed.record?.warnings.filter((w) => w === HOLD_TIMEOUT), [HOLD_TIMEOUT], 'the warning is recorded once');
+});
+
+test('the stop gave up: a click that triggers a leaving navigation later stays ok but the navigation is aborted, and a popup that cannot be attributed is aborted too', async () => {
+  const { sm, fake, opened, pageId } = await openWithModes('视频和 trace', {}, { pages: gaveUpPages });
+  fake.recordFails.add('trace-stop');
+  await sm.step({ session: opened.session, ops: [{ op: 'goto', url: RO_URL }] });
+  const step = await sm.step({ session: opened.session, ops: [{ op: 'click', target: 'e3' }] });
+  assert.equal(step.results[0]!.outcome, 'ok');
+  assert.equal(step.exit, 0);
+  assert.ok(step.notices.includes(HOLD_TIMEOUT));
+  await assertStillHome(sm, opened.session);
+  assert.equal((await fake.emitRequest({ pageId: null, method: 'GET', url: RO_URL, isNavigation: true, topFrame: true, topUrl: null })).action, 'abort');
+  assert.equal((await fake.emitRequest({ pageId: null, method: 'GET', url: OTHER_URL, isNavigation: true, topFrame: true, topUrl: null })).action, 'continue');
+  assert.equal((await fake.emitRequest(nav(pageId, 'http://deny.example.com/'))).action, 'abort', 'a denied navigation is blocked as before (and leaves no unhandled rejection)');
+  await sm.close({ session: opened.session });
 });
 
 test('a recording that stops within the limit does not abort: the navigation goes through and there is no timeout sentence', async () => {
