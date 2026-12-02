@@ -2,6 +2,7 @@ import type { Check } from '../driver/types.ts';
 import type { ApprovalsStatus } from '../kernel/approval-store.ts';
 import type { ProfileInfo } from '../kernel/profiles.ts';
 import type { Rule, RulesFile } from '../kernel/rules.ts';
+import type { InsightsResult } from '../insights/command.ts';
 import type { StatusResult } from '../kernel/server.ts';
 import { conflictText } from '../shared/protocol.ts';
 import type { CloseResult, OpResult, OpenResult, RecordRecord, RequestSummary, StepResult, Tallies, VerdictValue } from '../shared/protocol.ts';
@@ -144,7 +145,27 @@ export function formatClose(r: CloseResult): string {
       out.push(`原因：${r.conflicts.map(conflictText).join('；')}`);
     }
   }
+  out.push(...adviceLines(r.insights));
   return out.join('\n');
+}
+
+// 使用建议（src/insights）：最多 3 条，一行一条。来自内核的回应，只取 text 字符串；不认识的形状整个忽略。
+export function adviceLines(insights: unknown): string[] {
+  if (!Array.isArray(insights)) return [];
+  const texts = insights.map((i) => (typeof i === 'object' && i !== null ? (i as { text?: unknown }).text : undefined)).filter((t): t is string => typeof t === 'string');
+  return texts.slice(0, 3).map((t) => `建议：${inline(t)}`);
+}
+
+export function formatInsights(r: InsightsResult): string {
+  if (r.source === 'cleared') return `已删除 ${r.cleared ?? 0} 个事件文件`;
+  if (r.source === 'off') return '使用建议已关闭（E2K_INSIGHTS=off）：不收集，也不分析';
+  const head = r.source === 'session' ? `会话 ${inline(r.session)} 的使用建议` : `最近 ${r.events} 条事件的使用建议`;
+  if (r.insights.length === 0) return `${head}：没有`;
+  const lines = r.insights.map((i) => {
+    const ev = Object.entries(i.evidence).map(([k, v]) => `${inline(k)}=${inline(v)}`).join(' ');
+    return `- [${inline(i.audience)}] ${inline(i.text)}\n  证据：${ev}；文档：${inline(i.doc)}`;
+  });
+  return [`${head}：`, ...lines].join('\n');
 }
 
 export interface SaveCaseResult { path: string; steps: number; skipped: number; containsWrites: boolean }

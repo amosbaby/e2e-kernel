@@ -385,6 +385,13 @@ function envSection(r: RunResult): string {
     + '</section>';
 }
 
+// 使用建议：只在会话收尾时算出了 insights 才有这一节（E2K_INSIGHTS=off 时没有）。静态文字，只给建议，不影响任何判定。
+function insightsSection(r: RunResult): string {
+  if (!Array.isArray(r.insights) || r.insights.length === 0) return '';
+  const items = r.insights.map((i) => `${own(i.text)}（${own(i.id)}；文档 ${own(i.doc)}）`);
+  return `<section id="insights"><h2>使用建议</h2>${listOrNone(items)}</section>`;
+}
+
 const STYLE = 'body{font:14px/1.5 -apple-system,system-ui,sans-serif;max-width:960px;margin:24px auto;padding:0 16px;color:#1d1d1f}'
   + 'h2{border-bottom:1px solid #ccc;padding-bottom:4px;margin-top:32px}table{border-collapse:collapse;width:100%}'
   + 'td,th{border:1px solid #ccc;padding:4px 8px;text-align:left;vertical-align:top}code{word-break:break-all}'
@@ -395,6 +402,6 @@ export function renderReport(r: RunResult): string {
     + `<meta http-equiv="Content-Security-Policy" content="${CSP}">`
     + `<title>e2e 报告 ${own(r.name)}</title><style>${STYLE}</style></head><body>`
     + `<h1>e2e 报告：${own(r.name)}（${own(r.session)}）</h1>`
-    + verdictSection(r) + failuresSection(r) + notDoneSection(r) + findingsSection(r) + modesSection(r) + writesSection(r) + blockedWritesSection(r) + stepsSection(r) + recordSection(r) + envSection(r)
+    + verdictSection(r) + failuresSection(r) + notDoneSection(r) + findingsSection(r) + modesSection(r) + writesSection(r) + blockedWritesSection(r) + stepsSection(r) + insightsSection(r) + recordSection(r) + envSection(r)
     + '</body></html>\n';
 }

@@ -401,7 +401,7 @@ describe('with a session', () => {
   test('close reports a verdict that conflicts with the record', async () => {
     assert.equal(await main(['step', sid, '[{"op":"assert","kind":"text","target":"#status","cmp":"eq","expected":"Nope"}]'], io()), 10);
     const t = io(); assert.equal(await main(['close', sid, '--verdict', 'pass', '--findings', '[{"claim":"a","basis":"b"}]', '--not-done', '["x"]'], t), 10);
-    assert.match(t.outText(), /结论与记录不一致\n原因：有不符的断言；agent 自己列了没做的事$/);
+    assert.match(t.outText(), /结论与记录不一致\n原因：有不符的断言；agent 自己列了没做的事(\n建议：.*)?$/);
   });
 
   test('close --json carries the conflict reasons', async () => {
@@ -431,7 +431,7 @@ describe('with a session', () => {
   test('a finding with verdict fail under a pass verdict is reported as a conflict', async () => {
     const t = io();
     assert.equal(await main(['close', sid, '--verdict', 'pass', '--findings', '[{"claim":"a","basis":"b","verdict":"fail"}]'], t), 0);
-    assert.match(t.outText(), /结论与记录不一致\n原因：有一条结论的判定是不通过$/);
+    assert.match(t.outText(), /结论与记录不一致\n原因：有一条结论的判定是不通过(\n建议：.*)?$/);
   });
 
   test('a refused password fill is an execution failure (11) and the value is never printed', async () => {

@@ -1,5 +1,6 @@
 import { E2kError } from './errors.ts';
 import type { ErrorCode } from './errors.ts';
+import type { Insight } from '../insights/types.ts';
 import { validateOps } from './ops.ts';
 import type { Op, Viewport } from './ops.ts';
 import { bool, httpUrl, int, oneOf, plainObject, str } from './validate.ts';
@@ -132,6 +133,7 @@ export interface CloseResult {
   session: string; runDir: string; reportPath: string; resultPath: string; tallies: Tallies; consistency: 'ok' | 'conflict'; exit: 0 | 10;
   conflicts?: ConflictReason[];   // consistency 为 conflict 时的原因，和 result.json 的 conflicts 一致
   record?: RecordRecord | null;   // 本会话录了的话，最终留下了哪些文件（同 result.json 的 start.record）
+  insights?: Insight[];           // 最高影响的至多 3 条使用建议（完整的在 result.json 的 insights）；关闭 insights 或没有命中时没有这个键
 }
 
 export const METHODS: readonly Method[] = ['status', 'open', 'step', 'close', 'login.begin', 'login.end'];

@@ -3,6 +3,9 @@ import { chmodSync, lstatSync, rmSync, rmdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DriverError } from '../driver/types.ts';
 import type { Decision, Driver, Instance, LaunchOptions, Page, RequestInfo } from '../driver/types.ts';
+import { computeInsights } from '../insights/analyze.ts';
+import { appendEvent, makeEvent, sessionFields } from '../insights/events.ts';
+import type { Insight } from '../insights/types.ts';
 import { buildResult, resolveSuperseded } from '../report/result.ts';
 import type { ClosedBy, DeclarationRecord, DenyGrantRecord, RunResult } from '../report/result.ts';
 import { pruneRuns, runDirName, writeRun } from '../report/store.ts';
@@ -40,6 +43,7 @@ export interface SessionDeps {
   headless?: boolean;   // 无头内核：没有人在桌面前，login 一律拒绝（登录要人在窗口里做）
   focus: FocusKeeper;   // 开会话、step 里新开页之后把前台还给用户的应用；测试传 noFocus 或假的，绝不真的切换前台
   focusTiming?: Partial<FocusTiming>;   // step 之后后台还前台的时间参数；缺省见 DEFAULT_FOCUS_TIMING。测试注入手动时钟，不靠真的等
+  insights?: boolean;   // 使用建议（src/insights）：收尾时算进 result.json、写跨会话事件。缺省关；server 按 E2K_INSIGHTS 传
   identityProbeMs?: number;   // 身份探针整体的时限（毫秒），缺省 IDENTITY_PROBE_MS；超时按不符处理。测试用来把「永远不落定」缩短
   recordHoldMs?: number;   // 导航离开默认模式前等录制停下的时限（毫秒），缺省 RECORD_HOLD_MS；超时就中止这次导航。测试用来把「停不下来」缩短
 }
@@ -53,6 +57,7 @@ export interface FocusTiming {
 }
 const DEFAULT_FOCUS_TIMING = { pollMs: 100, graceMs: 1500, deadlineMs: 2000 };
 
+const MAX_CLOSE_INSIGHTS = 3;   // close 的回应里最多带几条建议
 const DEFAULT_NAME = 'session';
 const APPROVAL_TIMEOUT_SEC = 120;
 // deny 类批准（打开不允许的域名、借用）的有效期（R20）：批准后这么久没被用掉就作废，下一次重试重新问。
@@ -1691,6 +1696,7 @@ export class SessionManager {
 
     let result: RunResult | undefined;
     let paths: { reportPath: string; resultPath: string } | undefined;
+    let insights: Insight[] = [];
     try {
       result = buildResult({
         kernelVersion: this.deps.kernelVersion, session: s.id, name: s.name, startedAt: s.startedAt, endedAt, closedBy,
@@ -1702,10 +1708,12 @@ export class SessionManager {
         identity: s.identityConfigured ? { group: s.group, checks: s.identityChecks, skipped: s.identitySkipped, mismatch: s.identityMismatch !== null } : null,
         frozen: s.frozen === null ? null : { group: s.frozen.group, host: this.frozenHost(s.frozen), denied: s.frozen.denied },
       });
+      insights = this.analyze(result);
       paths = writeRun(s.runDir, result);
     } catch (e) {
       this.logFailure(s.id, '写报告', e);
     }
+    if (result !== undefined && this.deps.insights === true) this.recordSessionEvent(result, insights);
     try {
       pruneRuns(s.nameDir, this.deps.keepRuns, this.dirsInUse(s));
     } catch (e) {
@@ -1715,8 +1723,31 @@ export class SessionManager {
     return {
       session: s.id, runDir: s.runDir, ...paths, tallies: result.tallies, consistency: result.consistency, conflicts: result.conflicts,
       ...(s.record === null ? {} : { record: copyRecord(s.record) }),
+      ...(insights.length === 0 ? {} : { insights: insights.slice(0, MAX_CLOSE_INSIGHTS) }),
       exit: result.tallies.mismatch > 0 ? 10 : 0,
     };
+  }
+
+  // 使用建议：只读、只展示，不进任何放行、拦截、批准、规则的判定。出错一律吞掉，报告和收尾照常。
+  // 没有命中也写 insights: []（读的人由此知道分析做过）；关闭时 result 里没有这个键。
+  private analyze(result: RunResult): Insight[] {
+    if (this.deps.insights !== true) return [];
+    try {
+      const found = computeInsights(result);
+      result.insights = found;
+      return found;
+    } catch {
+      return [];
+    }
+  }
+
+  // 跨会话事件：只含计数和枚举（白名单构造）。写不成静默。
+  private recordSessionEvent(result: RunResult, insights: readonly Insight[]): void {
+    try {
+      appendEvent(this.deps.home, makeEvent('session', sessionFields(result, insights), this.deps.now()));
+    } catch {
+      // 吞掉
+    }
   }
 
   // 录制期间页面离开默认模式：会话的顶层主机、待定主机、这个请求所在页的顶层主机、顶层导航的目标里，有任何一个不是 default

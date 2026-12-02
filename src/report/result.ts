@@ -7,6 +7,7 @@ import type { Op, Viewport } from '../shared/ops.ts';
 import { tally } from '../shared/protocol.ts';
 import type { ConflictReason, Finding, Mode, RecordRecord, Supersede, Tallies, Verdict } from '../shared/protocol.ts';
 import { redactSelector, safely } from '../shared/redact.ts';
+import type { Insight } from '../insights/types.ts';
 
 // 一场会话的结果（设计 5.3「留痕」）。字段名不得是脱敏意义上的敏感键（名字里不能带 auth、token 一类的片段）：
 // 否则 writeRun 的脱敏会把整个值换掉。
@@ -79,6 +80,7 @@ export interface RunResult {
   coverage: { serviceWorkers: 'blocked'; webSockets: number; notes: string[] };
   blocked: 'login' | null;            // 会话最后一次登录墙检查的结果（R8：仍只有这两个值）；跳到不允许的域名被拦、冻结的事实记在 start.deny、start.borrowDeny、writes.blocked 和 frozen.denied
   next: string | null;
+  insights?: Insight[];   // 使用建议（src/insights）：收尾时由内核算出；E2K_INSIGHTS=off 时没有这个键。只读展示，不进任何判定
 }
 
 const NEXT_BY_CLOSE: Partial<Record<ClosedBy, string>> = {

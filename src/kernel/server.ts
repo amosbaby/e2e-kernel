@@ -20,6 +20,7 @@ import type { FocusKeeper } from './focus.ts';
 import type { RulesState } from './mode.ts';
 import { ApprovalStore, absentApprovalsProblem } from './approval-store.ts';
 import { createRulesResolver } from './rules.ts';
+import { insightsEnabled } from '../insights/types.ts';
 import { listProfiles } from './profiles.ts';
 import type { ProfileInfo } from './profiles.ts';
 import { SessionManager } from './sessions.ts';
@@ -29,6 +30,7 @@ import { policy } from './write-policy.ts';
 
 export interface KernelOptions {
   home: Home; driver: Driver; idleMs?: number; keepRuns?: number;
+  insights?: boolean;        // 使用建议开关；缺省看环境变量 E2K_INSIGHTS（=off 关）
   stopDeadlineMs?: number;   // stop() 等会话收尾的期限，过了就直接停浏览器实例并退出
   dialog?: Dialog;           // 向人弹确认框的实现，缺省是 macOS 原生对话框；测试和 --no-dialogs 传别的
   focus?: FocusKeeper;       // 把前台还给用户应用的实现，缺省 macFocus()（非 macOS 上什么也不做）；测试一律传 noFocus 或假的
@@ -318,7 +320,7 @@ function serve(o: KernelOptions, server: Server, log: KernelLog, pidFile: string
   const waitLog = new WaitLogFolder(clock, () => approvals.pending().map((p) => p.id));
   const sessions = new SessionManager({
     driver: trackInstances(driver, instances), home, modes, store, policy,
-    idleMs: o.idleMs ?? DEFAULT_IDLE_MS, keepRuns: o.keepRuns ?? DEFAULT_KEEP_RUNS, now: () => new Date(),
+    idleMs: o.idleMs ?? DEFAULT_IDLE_MS, keepRuns: o.keepRuns ?? DEFAULT_KEEP_RUNS, insights: o.insights ?? insightsEnabled(process.env), now: () => new Date(),
     kernelVersion: version, log: (line) => { log.write(line); },
     approvals,
     ...(o.headless === true ? { headless: true } : {}),

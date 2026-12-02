@@ -5,10 +5,14 @@ import type { BrowserSelector, Driver } from '../driver/types.ts';
 import { headlessDialog, noDialog } from '../kernel/approval.ts';
 import { noFocus } from '../kernel/focus.ts';
 import { inspectRules } from '../kernel/rules.ts';
+import { recordCommand, runInsights, validAudience } from '../insights/command.ts';
+import type { InsightsRequest, InsightsResult } from '../insights/command.ts';
+import { insightsEnabled } from '../insights/types.ts';
 import { startMcp } from '../mcp/tools.ts';
 import { listenerErrorLogger, startKernel } from '../kernel/server.ts';
 import type { KernelHandle, KernelOptions } from '../kernel/server.ts';
 import { E2kError } from '../shared/errors.ts';
+import type { ErrorCode } from '../shared/errors.ts';
 import type { Viewport } from '../shared/ops.ts';
 import { resolveHome } from '../shared/paths.ts';
 import type { Home } from '../shared/paths.ts';
@@ -19,7 +23,7 @@ import { isObject } from '../shared/validate.ts';
 import { kernelVersion } from '../shared/version.ts';
 import { closeSession, doctorChecks, kernelStatus, listRules, makeSend, openSession, realClock, redactError, runCaseFile, saveCase, stepOps } from './commands.ts';
 import type { CommandOutcome } from './commands.ts';
-import { formatChecks, formatClose, formatError, formatOpen, formatResult, formatRuleDiff, formatRuleList, formatRun, formatSaveCase, formatStatus, formatStep } from './format.ts';
+import { formatChecks, formatClose, formatError, formatInsights, formatOpen, formatResult, formatRuleDiff, formatRuleList, formatRun, formatSaveCase, formatStatus, formatStep } from './format.ts';
 import { sessionResult } from './result-cmd.ts';
 import type { RuleDiffResult, RunResult, SaveCaseResult } from './format.ts';
 
@@ -87,6 +91,7 @@ function helpText(selfCmd: string): string {
     '                                          --name 给新会话起名（缺省用用例里的名字）；批准过的放行声明（同一组、同一页面主机）会被记住、不再问，没批准过的和不允许的域名要人在弹框里批准，不允许的域名每次运行都要（21：每 2 秒重试，同一个请求等满 120 秒才退出 21；开了会话之后以 21 退出时，前面的批次已执行，别不看报告就原样重跑）',
     '                                          退出码：open 时身份不符 22 > 撞到登录墙 20 > 失败 11 > 不符 10 > 0（只有跳过项时也是 0，结论是 undetermined）；open、step 出错时是那个错误的码（2、21、22），已开的会话仍会收尾成 undetermined',
     '  login <url> [--profile <组>[/<槽>]]    在专用 profile 里登录（要在终端里由人按回车确认）；--profile 同 open',
+    '  insights [--session <会话> | --last <N>] [--for agent|maintainer] [--json] [--clear]   本地使用建议（只读，不需要内核，不联网）：--session 看一场已 close 的会话；缺省分析最近 N（缺省 200）条事件；--clear 删除事件文件；E2K_INSIGHTS=off 关闭收集和建议',
     '  mcp                                    经标准输入输出提供 MCP 服务（每行一条 JSON-RPC；工具 open、step、close、run、save_case、status、doctor、rule_list；没有 login 和批准类工具；不带选项）',
     '  --version',
     '  help',
@@ -295,7 +300,10 @@ async function close(ctx: Ctx, args: string[]): Promise<number> {
   if (notDone !== undefined) raw.notDone = parseJson(notDone, '--not-done 必须是 JSON 数组');
   if (superseded !== undefined) raw.superseded = parseJson(superseded, '--superseded 必须是 JSON 数组');
   const home = resolveHome(ctx.io.env);
-  return settle(ctx, await closeSession((m, pp) => send(ctx, home, m, pp), raw), formatClose);
+  const outcome = await closeSession((m, pp) => send(ctx, home, m, pp), raw);
+  // E2K_INSIGHTS=off：输出里不加建议（内核那边的开关由启动内核的环境决定，这里按本进程的环境再收一次）。
+  if (!insightsEnabled(ctx.io.env) && 'result' in outcome && isObject(outcome.result)) delete outcome.result.insights;
+  return settle(ctx, outcome, formatClose);
 }
 
 // 重试用的时钟：缺省是真的时间，测试注入假的。
@@ -386,6 +394,22 @@ async function resultCmd(ctx: Ctx, args: string[]): Promise<number> {
   return ExitCode.OK;
 }
 
+// insights：读本地事件文件和已 close 的会话，不需要内核，不联网。
+async function insightsCmd(ctx: Ctx, args: string[]): Promise<number> {
+  const p = parse(ctx, args, { ...JSON_OPTION, session: { type: 'string' }, last: { type: 'string' }, for: { type: 'string' }, clear: { type: 'boolean' } });
+  positionals(ctx, p, 0, '无');
+  const last = optString(p, 'last');
+  const audience = optString(p, 'for');
+  const session = optString(p, 'session');
+  if (last !== undefined && !/^[0-9]{1,6}$/.test(last)) throw usage('--last 要是整数');
+  const req: InsightsRequest = {
+    ...(session === undefined ? {} : { session }), ...(last === undefined ? {} : { last: Number(last) }),
+    ...(audience === undefined ? {} : { audience: validAudience(audience) }), ...(p.values.clear === true ? { clear: true } : {}),
+  };
+  print<InsightsResult>(ctx, runInsights(resolveHome(ctx.io.env), ctx.io.env, req, new Date()), formatInsights);
+  return ExitCode.OK;
+}
+
 // run：读用例文件、重放。等人批准的提示走标准错误（--json 时标准输出只有结果）。
 async function runCmd(ctx: Ctx, args: string[]): Promise<number> {
   const p = parse(ctx, args, { ...JSON_OPTION, name: { type: 'string' } });
@@ -419,6 +443,7 @@ async function run(ctx: Ctx, argv: string[]): Promise<number> {
     case 'save-case': return saveCaseCmd(ctx, rest);
     case 'result': return resultCmd(ctx, rest);
     case 'run': return runCmd(ctx, rest);
+    case 'insights': return insightsCmd(ctx, rest);
     case 'mcp':
       positionals(ctx, parse(ctx, rest, {}), 0, '无');
       return startMcp(ctx.io);
@@ -428,10 +453,31 @@ async function run(ctx: Ctx, argv: string[]): Promise<number> {
   }
 }
 
+// 记事件的命令：start 和 mcp 是长驻的、help 没有信息量、insights 自己就是读事件的（--clear 之后不该又写一条）。
+const EVENT_CMDS: ReadonlySet<string> = new Set(['open', 'step', 'close', 'login', 'run', 'save-case', 'status', 'doctor', 'rule']);
+
+// 一次命令结束时记一条使用事件（src/insights）：只含命令名、退出码、错误码、耗时、会话 id、用法错误的类别。关闭、出错一律不影响命令。
+function noteCommand(ctx: Ctx, argv: string[], started: number, exit: number, error: { code: ErrorCode; message: string } | null): void {
+  try {
+    const first = argv[0] ?? '';
+    const cmd = EVENT_CMDS.has(first) ? first : first === 'start' || first === 'mcp' || first === 'help' || first === 'insights' || first === '--version' ? null : 'other';
+    if (cmd === null) return;
+    const session = (first === 'step' || first === 'close' || first === 'save-case') && /^s-[0-9a-f]{6}$/.test(argv[1] ?? '') ? argv[1]! : null;
+    recordCommand(resolveHome(ctx.io.env), ctx.io.env, {
+      cmd, exit, code: error === null ? null : error.code, durMs: Date.now() - started, session, usageMessage: error === null ? null : error.message,
+    }, new Date());
+  } catch {
+    // 记事件出任何错都吞掉
+  }
+}
+
 export async function main(argv: string[], io: Io): Promise<number> {
   const ctx: Ctx = { io, json: false };
+  const started = Date.now();
   try {
-    return await run(ctx, argv);
+    const exit = await run(ctx, argv);
+    noteCommand(ctx, argv, started, exit, null);
+    return exit;
   } catch (e) {
     let error: { code: E2kError['code']; message: string; next?: string };
     if (e instanceof E2kError) {
@@ -444,7 +490,9 @@ export async function main(argv: string[], io: Io): Promise<number> {
     }
     if (ctx.json) io.out(JSON.stringify({ error }));
     else io.err(formatError(error));
-    return exitCodeFor(error.code);
+    const exit = exitCodeFor(error.code);
+    noteCommand(ctx, argv, started, exit, error);
+    return exit;
   }
 }
 
