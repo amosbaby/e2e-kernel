@@ -37,7 +37,7 @@
 
 ## 每个 op 的字段
 
-多余的键一律拒绝（usage 错误）。完整说明见 reference.md 的 Operations。
+多余的键一律拒绝（usage 错误）。完整说明见 reference.md。
 
 | op | 必填 | 可选与限制 |
 |---|---|---|
@@ -60,7 +60,7 @@
 - `{"target": "#panel", "state": "visible"}`，`state` 是 `visible` 或 `hidden`。
 - `{"urlContains": "/done"}`。
 - `{"ms": 500}`：固定等待，0-10000 毫秒（能等条件就别用）。
-- `{"idle": 800}`：连续安静这么多毫秒，100-10000；`timeoutMs` 若给了，必须比它至少大 500。有一直挂着的请求或持续动画时永远安静不下来，会超时，别当默认。
+- `{"idle": 800}`：连续安静这么多毫秒，100-10000；`timeoutMs` 若给了，必须比它至少大 500。有常驻请求或持续动画时会超时，别当默认。
 
 ## assert 怎么写
 
@@ -75,7 +75,7 @@ assert 只给出「符合」或「不符」，从不叫通过或失败。
 ## 排查习惯
 
 - **每次试验一个 `step`。** 动作失败后，后面的操作默认不执行：大批次里一次 `goto` 超时就吞掉后面全部。确要继续加 `--keep-going`（MCP 是 `keepGoing`）。`goto` 超时后页面常已加载，先 `snapshot` 或 `text` 确认再继续；页面一直挂着请求、`load` 不触发时，`goto` 用 `waitUntil` 的 `commit` 或 `domcontentloaded`，再 `wait` 你要的东西。
-- **看请求用 `network`，不用 `eval`。** 它带耗时和页面路径，带 `variables` 的写请求还有变量名和类型（无值）。写请求的体（已脱敏，页面有密码类输入框时不记）在 `close` 之后的 `result.json`：`writes.allowed[].body`、`writes.blocked[].body`；GET 没有体，参数在 URL 里。
+- **看请求用 `network`，不用 `eval`。** 它带耗时、页面路径（`page=`），带 `variables` 的写请求还有 `vars=名:类型`（无值）。写请求的体（已脱敏，页面有密码类输入框时不记）在 `close` 之后的 `result.json`：`writes.allowed[].body`、`writes.blocked[].body`；GET 没有体，参数在 URL 里。
 - **`eval` 不是日常工具。** 源码被脱敏、不能存成用例、刷新页面钩子就丢；用了就在 `--not-done` 写「用 eval 测得，不可复现」。
 - **耗时只是粗略参考。** `step` 里每个操作带 `ms`（耗时）和 `atMs`（距会话打开的毫秒）；e2k 不是性能测量工具，结论里写明测法、次数和噪声，verdict 别靠它。
 - **旧内核。** 参数文档里有却得到 `unexpected key`，`next` 会写「内核比这个 CLI 旧」：让人重启内核（`status` 看启动时间和提交），别换写法反复试。
@@ -116,7 +116,7 @@ assert 只给出「符合」或「不符」，从不叫通过或失败。
 
 - `open <url> --readonly` 让会话只读；`rules.json` 标为只读的域名上不带它也是只读（`open` 结果里 `mode` 为 `readonly`）。只放行读和严格的 GraphQL query，其余写（POST、PUT、PATCH、DELETE、mutation）被拦，页面上的 fetch、XHR 收到 `403` 和 `{"error":"blocked by e2k read-only mode"}`（跨源是 CORS 错误）。
 - `step` 的 `writesBlocked` 是本批被拦的写数，`notices` 有一行「被拦的写：主机 原因 ×次数」，不改退出码；完整的在 `result.json` 的 `writes.blocked`、`writes.blockedSummary`。
-- **页面白屏、骨架屏不消失，先看这行，别断定页面坏了。** 原因含 `persisted-query`，是页面的数据请求（只带哈希的 GraphQL 查询）被拦了。`step --allow` 放行不了它，别申请（白占人一次批准）；告诉人两个选项：改用默认模式开新会话，或由人把哈希加进 `rules.json` 的 `persistedQueries`。
+- **页面白屏、骨架屏不消失，先看这行，别断定页面坏了。** 原因含 `persisted-query`：页面的数据请求（只带哈希的 GraphQL 查询）被拦了。`step --allow` 放行不了，别申请；告诉人：只读是你加了 `--readonly` 的，去掉重开；来自 `rules.json` 或人登录时的选择的，重开仍只读，要人改规则或把哈希加进 `persistedQueries`。
 - 需要真的写、又被拦了：`step … --allow '[{"method":"POST","url":"…"}]'`（≤12 条，地址不带查询串，mutation 要加 `operation`）→ 21 → 人批准后原样重试；不批就停下告诉人，别换主机、换会话、用 `eval` 绕。
 - `rules.json` 有错时新的 `open` 被拒（2）：`rule list` 看错误，让人修。规则被改后，新的 `open`、`login` 先得 21，批准前只有新增或改严（只读、不允许）的 `rules` 条目生效；登出、登录主机、白名单、身份、组的改动都要等批准。
 - 会话跳到别组的域名会 403，经重定向进去则会话冻结（`step` 退出 22）：关掉，用 `--profile <组>` 另开，不要绕。
