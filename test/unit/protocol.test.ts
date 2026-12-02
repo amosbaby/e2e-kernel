@@ -5,6 +5,9 @@ import { isSensitiveKey, redactDeep } from '../../src/shared/redact.ts';
 import { ExitCode, KERNEL_SKIP_KEYS, MAX_LINE_BYTES, MAX_OPS_BYTES, PROTOCOL_FEATURES, PROTOCOL_VERSION, exitCodeFor, parseRequest, validateParams }
   from '../../src/shared/protocol.ts';
 import type { Method } from '../../src/shared/protocol.ts';
+import { runInsights } from '../../src/insights/command.ts';
+import { allAdvice, NOW } from '../support/insights-fixtures.ts';
+import { makeTmpHome } from '../support/tmp-home.ts';
 
 const isUsage = (e: E2kError) => e.code === 'usage';
 // 按方法名分派的调用方式（内核收到请求后就是这样调的），方便表驱动地测各个方法。
@@ -32,8 +35,24 @@ test('skip keys are exactly the documented list, and no kernel field name is a s
     'coverage', 'closedBy', 'start', 'stable', 'via', 'status', 'failed', 'body', 'pageUrl', 'decision', 'targetMode', 'resourceType', 'level', 'text', 'bodyOmitted', 'fromLoginForm', 'bodyUnreadable',
     'profiles', 'profile', 'borrowed', 'state', 'lastLogin', 'at', 'host', 'outputOmitted', 'jsHash', 'hints', 'seq', 'keepGoing', 'graphql', 'summary',
     'superseded', 'by', 'conflicts', 'failedOp', 'failedTarget', 'byOp', 'byTarget', 'byReadOnly', 'label', 'format', 'mask', 'fullPage', 'idle', 'touch', 'readonly', 'writesBlocked', 'notices', 'refusedSteps', 'headless', 'ranThrough', 'build', 'commit', 'builtAt', 'startedAt', 'features', 'bound', 'pendingApprovals', 'kind', 'ageSec', 'expiresInSec', 'gql', 'names', 'kinds', 'hashes8', 'varNames', 'ms', 'atMs', 'waitUntil', 'timeoutMs', 'opSeq', 'startMs', 'durationMs', 'pagePath', 'vars', 'urlContains', 'sinceSeq', 'limit', 'noSnapshot',
-    'insights', 'audience', 'impact', 'evidence', 'doc'];
+    'insights', 'audience', 'impact', 'evidence', 'doc',
+    // insights 的 evidence 里的键（只放整数和固定枚举）和 e2k insights 的输出字段
+    'persisted', 'declarations', 'groups', 'count', 'failedMs', 'notRun', 'period', 'reps', 'eval', 'executed', 'percent', 'sleepSec', 'truncated', 'reasons', 'slug', 'evals', 'ops',
+    'enabled', 'source', 'events', 'cleared'];
   for (const k of kernelFields) assert.ok(!isSensitiveKey(k), k);
+  // insights 真的会输出的字段名（建议本身、evidence 里的键、e2k insights 的结果）一个不漏地都在清单里，并且带着值走完内核的脱敏
+  const advice = allAdvice();
+  const used = new Set<string>();
+  for (const i of advice) { for (const k of Object.keys(i)) used.add(k); for (const k of Object.keys(i.evidence)) used.add(k); }
+  const tmp = makeTmpHome();
+  try {
+    for (const k of Object.keys(runInsights(tmp.home, {}, {}, NOW))) used.add(k);
+  } finally {
+    tmp.cleanup();
+  }
+  assert.ok(used.has('evidence') && used.has('period') && used.has('enabled'));   // 取到了真的字段名
+  for (const k of used) assert.ok(kernelFields.includes(k), `${k} is not in kernelFields`);
+  for (const i of advice) assert.deepEqual(redactDeep({ insights: [i] }, { skipKeys: KERNEL_SKIP_KEYS }), { insights: [i] }, i.id);
 });
 
 test('host names are not skipped: they go through normal redaction', () => {

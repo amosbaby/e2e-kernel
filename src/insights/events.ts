@@ -2,7 +2,7 @@ import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readF
 import { join } from 'node:path';
 import type { RunResult } from '../report/result.ts';
 import { ERROR_CODES } from '../shared/errors.ts';
-import { ensurePrivateDir } from '../shared/paths.ts';
+import { ensurePrivateDir, resolveInside } from '../shared/paths.ts';
 import type { Home } from '../shared/paths.ts';
 import { factsOf, RULE_IDS } from './analyze.ts';
 import type { Insight } from './types.ts';
@@ -134,8 +134,14 @@ export function sessionFields(r: RunResult, insights: readonly Insight[]): Recor
 
 // ---- 存储 ----
 
-function dirOf(home: Home): string {
-  return join(home.root, EVENTS_DIR);
+// 读和清用的事件目录：在状态目录之内（resolveInside），并且必须是真目录；符号链接（含悬空的）、普通文件、不存在都返回 null。
+function existingDir(home: Home): string | null {
+  try {
+    const dir = resolveInside(home.root, EVENTS_DIR);
+    return lstatSync(dir).isDirectory() ? dir : null;   // lstat 不跟链接：符号链接不是目录
+  } catch {
+    return null;
+  }
 }
 
 // 追加一条事件（一行 JSON）。目录 0700、文件 0600、O_NOFOLLOW；满 1 MB 先滚成 .1。写不成静默返回 false，绝不抛。
@@ -143,12 +149,12 @@ export function appendEvent(home: Home, event: InsightEvent | null): boolean {
   if (event === null) return false;
   try {
     if (!lstatSync(home.root).isDirectory()) return false;   // 状态目录本来就没有：不为了记事件去建它
-    const dir = dirOf(home);
-    ensurePrivateDir(dir);
-    const file = join(dir, EVENTS_FILE);
+    const dir = resolveInside(home.root, EVENTS_DIR);
+    ensurePrivateDir(dir);   // 已存在的必须是真目录（符号链接直接拒绝）、归当前用户、0700
+    const file = resolveInside(dir, EVENTS_FILE);
     try {
       const st = lstatSync(file);
-      if (st.isFile() && st.size >= MAX_EVENTS_BYTES) renameSync(file, join(dir, EVENTS_ROLLED));
+      if (st.isFile() && st.size >= MAX_EVENTS_BYTES) renameSync(file, resolveInside(dir, EVENTS_ROLLED));
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
     }
@@ -165,10 +171,10 @@ export function appendEvent(home: Home, event: InsightEvent | null): boolean {
   }
 }
 
-function readCapped(path: string): string {
+function readCapped(dir: string, name: string): string {
   let fd: number;
   try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    fd = openSync(resolveInside(dir, name), constants.O_RDONLY | constants.O_NOFOLLOW);
   } catch {
     return '';
   }
@@ -187,8 +193,10 @@ function readCapped(path: string): string {
 export function readEvents(home: Home, now: Date): InsightEvent[] {
   const cutoff = now.getTime() - MAX_AGE_MS;
   const out: InsightEvent[] = [];
+  const dir = existingDir(home);
+  if (dir === null) return out;
   for (const name of [EVENTS_ROLLED, EVENTS_FILE]) {
-    for (const line of readCapped(join(dirOf(home), name)).split('\n')) {
+    for (const line of readCapped(dir, name).split('\n')) {
       if (line === '') continue;
       const e = parseEvent(line);
       if (e !== null && Date.parse(e.t) >= cutoff) out.push(e);
@@ -200,9 +208,11 @@ export function readEvents(home: Home, now: Date): InsightEvent[] {
 // 删掉事件文件（当前的和滚出来的）。返回删掉了几个文件；出错的那个不算。
 export function clearEvents(home: Home): number {
   let n = 0;
+  const dir = existingDir(home);
+  if (dir === null) return 0;
   for (const name of [EVENTS_FILE, EVENTS_ROLLED]) {
     try {
-      const path = join(dirOf(home), name);
+      const path = join(dir, name);   // dir 已验过是真目录、name 是常量；rmSync 不跟最后一段的符号链接，只删链接本身（resolveInside 会把它当越界拒绝）
       lstatSync(path);
       rmSync(path, { force: true });
       n++;

@@ -69,6 +69,7 @@ const kernelTmp = makeTmpHome();                 // 这个文件的内核用的 
 const empty = makeTmpHome();                 // 没有内核在跑的 home
 const freshTmp = makeTmpHome();              // 给 start 用的 home
 const env = kernelTmp.env;
+const insightsOff: NodeJS.ProcessEnv = { ...kernelTmp.env, E2K_INSIGHTS: 'off' };   // 这个 CLI 不要建议（内核那边是开的：关不关由 CLI 这一侧把建议去掉）
 const emptyEnv = empty.env;
 const freshEnv = freshTmp.env;
 const fresh: Home = freshTmp.home;
@@ -400,8 +401,14 @@ describe('with a session', () => {
 
   test('close reports a verdict that conflicts with the record', async () => {
     assert.equal(await main(['step', sid, '[{"op":"assert","kind":"text","target":"#status","cmp":"eq","expected":"Nope"}]'], io()), 10);
+    const t = io({ env: insightsOff }); assert.equal(await main(['close', sid, '--verdict', 'pass', '--findings', '[{"claim":"a","basis":"b"}]', '--not-done', '["x"]'], t), 10);
+    assert.match(t.outText(), /结论与记录不一致\n原因：有不符的断言；agent 自己列了没做的事$/);   // 建议关了：输出就停在原因这一行
+  });
+
+  test('close with insights on adds the advice line after the conflict reason, and only that line', async () => {
+    assert.equal(await main(['step', sid, '[{"op":"assert","kind":"text","target":"#status","cmp":"eq","expected":"Nope"}]'], io()), 10);
     const t = io(); assert.equal(await main(['close', sid, '--verdict', 'pass', '--findings', '[{"claim":"a","basis":"b"}]', '--not-done', '["x"]'], t), 10);
-    assert.match(t.outText(), /结论与记录不一致\n原因：有不符的断言；agent 自己列了没做的事(\n建议：.*)?$/);
+    assert.match(t.outText(), /结论与记录不一致\n原因：有不符的断言；agent 自己列了没做的事\n建议：结论和记录不一致（2 项）：[^\n]+$/);
   });
 
   test('close --json carries the conflict reasons', async () => {
@@ -429,9 +436,9 @@ describe('with a session', () => {
   });
 
   test('a finding with verdict fail under a pass verdict is reported as a conflict', async () => {
-    const t = io();
+    const t = io({ env: insightsOff });
     assert.equal(await main(['close', sid, '--verdict', 'pass', '--findings', '[{"claim":"a","basis":"b","verdict":"fail"}]'], t), 0);
-    assert.match(t.outText(), /结论与记录不一致\n原因：有一条结论的判定是不通过(\n建议：.*)?$/);
+    assert.match(t.outText(), /结论与记录不一致\n原因：有一条结论的判定是不通过$/);
   });
 
   test('a refused password fill is an execution failure (11) and the value is never printed', async () => {
