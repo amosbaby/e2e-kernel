@@ -5333,6 +5333,65 @@ test('a profile bound to another provider is refused before any browser starts (
   assert.equal(t.fake.launched.length, launches);
 });
 
+// ---- 浏览器绑定预检前移（A5）：不一致在任何弹框之前以 22 失败 ----
+
+const PW = { provider: 'playwright-chromium', label: 'Playwright Chromium', honorsNoStartupWindow: true } as const;
+const unlisted: ModeResolver = { ...defaultOnlyResolver, isListed: () => false };   // 登录前要问模式：有弹框要弹
+const bindTo = (home: SessionDeps['home'], provider: string): void => {
+  mkdirSync(home.profilesDir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(home.profilesDir, 'default.browser.json'), JSON.stringify({ schema: 1, provider }), { mode: 0o600 });
+};
+
+test('login.begin on a profile bound to another browser is 22 before the mode dialog; nothing is launched, created or written', async () => {
+  const dialog = fakeDialog(choosingMode('默认'));
+  const t = setup({ modes: unlisted, approvals: new Approvals(dialog, () => {}) });
+  t.fake.browser = { ...EGO };
+  bindTo(t.home, 'playwright-chromium');
+  await assert.rejects(t.sm.loginBegin({ url: 'http://localhost:5173/' }), (e: E2kError) => e.code === 'needs-human' && /playwright-chromium/.test(e.message));
+  assert.equal(dialog.requests.length, 0, 'no dialog was shown');
+  assert.equal(t.fake.launched.length, 0);
+  assert.deepEqual(readdirSync(t.home.profilesDir), ['default.browser.json'], 'no profile directory was created, the record is as it was');
+  assert.equal(readFileSync(join(t.home.profilesDir, 'default.browser.json'), 'utf8'), JSON.stringify({ schema: 1, provider: 'playwright-chromium' }));
+});
+
+test('open on a deny host in a profile bound to another browser is 22 before the deny dialog', async () => {
+  const t = setupDeny(approving);
+  t.fake.browser = { ...EGO };
+  bindTo(t.home, 'playwright-chromium');
+  await assert.rejects(t.sm.open({ url: DENY_URL }), (e: E2kError) => e.code === 'needs-human' && /playwright-chromium/.test(e.message));
+  assert.equal(t.dialog.requests.length, 0, 'no dialog was shown');
+  assert.equal(t.fake.launched.length, 0);
+  assert.deepEqual(readdirSync(t.home.profilesDir), ['default.browser.json']);
+});
+
+test('the precheck changes no outcome: a matching binding still asks the dialogs and launches; an unrecorded fresh profile is not refused and gets its record at launch', async () => {
+  const dialog = fakeDialog(choosingMode('默认'));
+  const t = setup({ modes: unlisted, approvals: new Approvals(dialog, () => {}) });
+  t.fake.browser = { ...EGO };
+  bindTo(t.home, 'ego-lite');
+  await assert.rejects(t.sm.loginBegin({ url: 'http://localhost:5173/' }), isCode('wait-approval'));   // 绑定一致：照旧先问模式
+  await settleDialog();
+  const { loginId } = await t.sm.loginBegin({ url: 'http://localhost:5173/' });
+  await t.sm.loginEnd({ loginId }).catch(() => {});
+  assert.equal(dialog.requests.length, 1); assert.equal(t.fake.launched.length, 1);
+  const fresh = setupDeny(answeringDeny('只读'));
+  fresh.fake.browser = { ...EGO };
+  const r = await openDenied(fresh.sm, fresh.fake, { url: DENY_URL });   // 没有记录、没用过：预检放行，照旧问弹框
+  assert.equal(denyBoxes(fresh.dialog).length, 1);
+  assert.deepEqual(JSON.parse(readFileSync(join(fresh.home.profilesDir, 'default.browser.json'), 'utf8')), { schema: 1, provider: 'ego-lite' });
+  await fresh.sm.close({ session: r.session });
+});
+
+test('with a live instance in the slot the precheck does not run (the binding was checked when it launched)', async () => {
+  const t = setup();
+  t.fake.browser = { ...EGO };
+  const first = await opened(t.sm, t.fake);   // 实例起来，记下 ego-lite
+  bindTo(t.home, 'playwright-chromium');      // 之后记录被改了：实例还在，不重查
+  const second = await opened(t.sm, t.fake);
+  assert.notEqual(second.session, first.session);
+  assert.equal(t.fake.launched.length, 1);
+});
+
 test('a driver without a browser (the fake default) writes no binding record', async () => {
   const t = setup();
   await opened(t.sm, t.fake);

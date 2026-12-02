@@ -75,7 +75,9 @@ function exists(path: string): boolean {
 
 // 每个 profile 的状态和最近一次 login（default 一定列，其余是 profiles 下的真目录）。只查不建；「没 login 过」不算失败：fresh home 上这一项是 ok。
 // ok 只在 profiles 目录或 profile 目录已存在、却不满足状态目录的权限规则时为 false。
-function profileChecks(home: Home): Check[] {
+// provider：当前浏览器的 provider（内核在跑用它报的，不然用这个 CLI 自己的驱动的）；profile 记的绑定和它不一致只是提醒（ok 仍为 true）：
+// 之后对这个 profile 的 open、login 会被拒绝（22）。没有绑定记录、或不知道 provider 时什么都不说。
+function profileChecks(home: Home, provider: string | undefined, selfCmd: string): Check[] {
   const base = exists(home.profilesDir);
   if (base) {
     try {
@@ -95,7 +97,12 @@ function profileChecks(home: Home): Check[] {
     const login = info.lastLogin === null
       ? '从没用 login 登录过（会话窗口里手动登录不会记在这里）'
       : `最近一次 login ${lastLoginText(info)}`;
-    return { name, ok: true, detail: `profiles/${info.name} ${PROFILE_STATE_TEXT[info.state]}；${login}` };
+    const detail = `profiles/${info.name} ${PROFILE_STATE_TEXT[info.state]}；${login}`;
+    if (info.bound === null || provider === undefined || info.bound === provider) {
+      return { name, ok: true, detail: info.bound === null ? detail : `${detail}；绑定 ${info.bound}` };
+    }
+    return { name, ok: true, detail: `${detail}；绑定 ${info.bound}，当前浏览器是 ${provider}：open 和 login 会被拒绝（22）`,
+      fix: `重启内核，换回 ${info.bound} 的浏览器（${selfCmd} start --browser <预置>），或用 --profile <组>/<槽> 另开一个 profile` };
   });
 }
 
@@ -132,25 +139,35 @@ async function approvalDialogCheck(managerName: () => Promise<string | null>, se
   return { name, ok: true, detail: '弹不出批准框，需要批准的操作会返回 22', fix: `在本机桌面的终端里运行 ${selfCmd} start（远程登录、后台任务里没有桌面）` };
 }
 
-async function kernelChecks(home: Home, selfCmd: string): Promise<Check[]> {
+// provider 只收 providers 里 id 的写法（小写字母、数字、连字符）：内核回的别的东西当作没报。
+function reportedProvider(status: StatusResult): string | undefined {
+  const p: unknown = (status.driver as { browser?: { provider?: unknown } } | undefined)?.browser?.provider;
+  return typeof p === 'string' && /^[a-z0-9-]{1,32}$/.test(p) ? p : undefined;
+}
+
+// provider：内核在跑时它报的浏览器 provider（没报就是 undefined），没在跑是 null。
+async function kernelChecks(home: Home, selfCmd: string): Promise<{ checks: Check[]; provider: string | undefined | null }> {
   let status: StatusResult;
   try {
     const r = await call(home, 'status', {});
     if (!r.ok) {
-      return [{ name: 'kernel-running', ok: false, detail: r.error.message },
-        { name: 'kernel-version', ok: true, detail: '内核状态读不到，跳过' }];
+      return { checks: [{ name: 'kernel-running', ok: false, detail: r.error.message },
+        { name: 'kernel-version', ok: true, detail: '内核状态读不到，跳过' }], provider: null };
     }
     status = r.result as StatusResult;
   } catch (e) {
     const running: Check = e instanceof E2kError && e.code === 'needs-human'
       ? { name: 'kernel-running', ok: false, detail: e.message, fix: `${selfCmd} start` }
       : failed('kernel-running', e);
-    return [running, { name: 'kernel-version', ok: true, detail: '内核没在跑，跳过' }];
+    return { checks: [running, { name: 'kernel-version', ok: true, detail: '内核没在跑，跳过' }], provider: null };
   }
-  return [
-    { name: 'kernel-running', ok: true, detail: `pid ${status.pid}` },
-    kernelVersionCheck(status, selfCmd),
-  ];
+  return {
+    checks: [
+      { name: 'kernel-running', ok: true, detail: `pid ${status.pid}` },
+      kernelVersionCheck(status, selfCmd),
+    ],
+    provider: reportedProvider(status),
+  };
 }
 
 // 内核回的 build 形状不对（不是对象、features 不是整数、commit 既不是 null 也不是 12 位小写十六进制）就当它没有 build：只比版本号，不抛错。
@@ -186,15 +203,20 @@ function kernelVersionCheck(status: StatusResult, selfCmd: string): Check {
 
 // selfCmd：这个 CLI 实际该怎么调用，写进 fix 里；managerName：取 launchctl managername 的办法，测试注入假的。
 export async function runDoctor(home: Home, driver: Driver, selfCmd = 'e2k', managerName: () => Promise<string | null> = defaultManagerName): Promise<Check[]> {
+  const dialog = await approvalDialogCheck(managerName, selfCmd);
+  const own = await driver.selfCheck();
+  const kernel = await kernelChecks(home, selfCmd);
+  // 内核在跑就比内核实际用的浏览器；没在跑（或旧内核没报）比这个 CLI 自己的驱动，也就是人给 doctor 的 --browser。
+  const provider = kernel.provider ?? driver.browser?.provider;
   return [
     nodeVersionCheck(),
     platformCheck(),
     homeCheck(home),
     socketCheck(home),
-    ...profileChecks(home),
+    ...profileChecks(home, provider, selfCmd),
     rulesCheck(home, selfCmd),
-    await approvalDialogCheck(managerName, selfCmd),
-    ...await driver.selfCheck(),
-    ...await kernelChecks(home, selfCmd),
+    dialog,
+    ...own,
+    ...kernel.checks,
   ];
 }

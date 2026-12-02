@@ -166,10 +166,10 @@ test('status lists every profile: default first, then the real directories under
   const r = await call(home, 'status', {});
   assert.ok(r.ok); const s = r.result as StatusResult;
   assert.deepEqual(s.profiles, [
-    { name: 'default', state: 'missing', lastLogin: null },
-    { name: 'admin', state: 'never-launched', lastLogin: { at: '2026-11-26T08:09:10.000Z', host: 'app.example.com' } },
-    { name: 'admin@t1', state: 'never-launched', lastLogin: null },
-    { name: 'zeta', state: 'never-launched', lastLogin: null },
+    { name: 'default', state: 'missing', lastLogin: null, bound: null },
+    { name: 'admin', state: 'never-launched', lastLogin: { at: '2026-11-26T08:09:10.000Z', host: 'app.example.com' }, bound: null },
+    { name: 'admin@t1', state: 'never-launched', lastLogin: null, bound: null },
+    { name: 'zeta', state: 'never-launched', lastLogin: null, bound: null },
   ]);
   assert.equal(s.instance, 'stopped');
   assert.ok(!existsSync(join(home.profilesDir, 'default')));
@@ -184,7 +184,7 @@ test('status reports pid, driver and sessions, and no key in it is a sensitive k
   assert.equal(s.pid, process.pid); assert.equal(s.instance, 'running');
   assert.equal(s.driver.name, 'fake'); assert.equal(s.driver.capabilities.selectorDialect, 'playwright');
   assert.deepEqual(s.sessions.map((x) => x.name), ['orders']);
-  assert.deepEqual(s.profiles, [{ name: 'default', state: 'never-launched', lastLogin: null }]);
+  assert.deepEqual(s.profiles, [{ name: 'default', state: 'never-launched', lastLogin: null, bound: null }]);
   const first = await call(home, 'login.begin', { url: 'http://localhost:5173/' });
   assert.ok(!first.ok && first.error.code === 'wait-approval', 'localhost is not listed: the first login asks which mode');
   await sleep(5);   // 假对话框在后台回「默认」

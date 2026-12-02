@@ -12,7 +12,8 @@ export const DEFAULT_PROFILE = 'default';
 // 只表达浏览器有没有用过这个目录：目录不存在 / 存在但没有子项 / 有子项。
 export type ProfileState = 'missing' | 'never-launched' | 'launched';
 export interface LastLogin { at: string; host: string }
-export interface ProfileInfo { name: string; state: ProfileState; lastLogin: LastLogin | null }
+// bound：旁边的 `<名>.browser.json` 记的 provider；没有记录、读不了或形状不对都是 null（读不了的由启动前的检查拒绝，不在这里显示）。
+export interface ProfileInfo { name: string; state: ProfileState; lastLogin: LastLogin | null; bound: string | null }
 
 // 组名、槽名只收小写（macOS 默认不分大小写，大小写不同的两个名字会落到同一个目录）。key 是 `组` 或 `组@槽`，也是 profiles 下的目录名。
 const PART_RE = /^[a-z0-9_-]{1,32}$/;
@@ -101,10 +102,13 @@ export function profileInfo(home: Home, name: string): ProfileInfo {
   checkName(name);
   let state: ProfileState;
   let lastLogin: LastLogin | null = null;
+  let bound: string | null = null;
   try {
     const base = lstatSync(home.profilesDir);
-    if (!base.isDirectory() || base.isSymbolicLink()) return { name, state: 'launched', lastLogin: null };
+    if (!base.isDirectory() || base.isSymbolicLink()) return { name, state: 'launched', lastLogin: null, bound: null };
     lastLogin = readLastLogin(loginFile(home, name));
+    const b = readBinding(browserFile(home, name));
+    bound = b === 'unreadable' ? null : b;
     const dir = join(home.profilesDir, name);
     const st = lstatSync(dir);
     state = !st.isDirectory() || st.isSymbolicLink() || readdirSync(dir).length > 0 ? 'launched' : 'never-launched';
@@ -112,7 +116,7 @@ export function profileInfo(home: Home, name: string): ProfileInfo {
     const code = (e as NodeJS.ErrnoException).code;
     state = code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'launched';
   }
-  return { name, state, lastLogin };
+  return { name, state, lastLogin, bound };
 }
 
 // 启动前准备 profile 的 user data 目录并返回路径：名字合规；profiles 目录和 profile 目录不存在就建成 0700（已存在的要是真目录、
@@ -227,6 +231,14 @@ export function checkBrowserBinding(home: Home, name: string, provider: string, 
   throw new E2kError('needs-human',
     was === null ? '这个 profile 的浏览器记录读不了，不能确定它是哪个浏览器用的' : `这个 profile 是用 ${was} 登录过的，换浏览器会让登录态失效或损坏`,
     '用 --profile <组>/<槽> 另开一个 profile，或者由人删掉这个 profile 目录和它旁边的 .browser.json 再来');
+}
+
+// 启动前的只读预检：和 checkBrowserBinding 同一个判断（wasUsed 也是同样算的：目录里有东西），但什么都不建、不写，
+// 调用方只在槽里没有实例时用它，让不一致的请求在任何弹框之前就以 22 失败；真正启动时还会再查一遍。
+// 名字不合规交给后面的 pin 去报，这里不动。
+export function precheckBrowserBinding(home: Home, name: string, provider: string): void {
+  if (!NAME_RE.test(name)) return;
+  checkBrowserBinding(home, name, provider, profileInfo(home, name).state === 'launched');
 }
 
 // 启动成功后调用：还没有记录就写；已经有且一致不动。写不了就抛错，调用方停掉实例（失败关闭）。

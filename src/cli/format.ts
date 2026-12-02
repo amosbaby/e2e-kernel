@@ -169,8 +169,10 @@ export function lastLoginText(p: ProfileInfo): string {
 }
 
 // 判断有没有登录态看最近一次 login，不看状态：浏览器用过的目录里不一定登录过，会话窗口里手动登录也不记在这里。
-function profileLine(p: ProfileInfo): string {
-  return `profile ${inline(p.name)} ${PROFILE_STATE_TEXT[p.state]}，最近一次 login ${lastLoginText(p)}`;
+// 绑定：profile 旁边记的浏览器 provider；和当前内核用的不一样时（内核报了 provider 才比）说明 open、login 会被拒绝。没有记录不写。
+function profileLine(p: ProfileInfo, kernelProvider: string | undefined): string {
+  const bound = p.bound == null ? '' : `，绑定 ${inline(p.bound)}${kernelProvider !== undefined && kernelProvider !== p.bound ? `，当前内核是 ${inline(kernelProvider)}` : ''}`;
+  return `profile ${inline(p.name)} ${PROFILE_STATE_TEXT[p.state]}，最近一次 login ${lastLoginText(p)}${bound}`;
 }
 
 // 旧内核的 status 没有 rules：跳过这些行，不抛；旧内核没有批准相关的字段也不抛。
@@ -196,7 +198,7 @@ export function formatStatus(r: StatusResult): string {
     `浏览器 ${r.instance === 'running' ? '在运行' : '未启动'}${r.headless === true ? '（无头内核：不弹框、不能 login）' : ''}`,
     `会话 ${r.sessions.length} 个`,
     ...r.sessions.map((s) => `  ${inline(s.session)} ${inline(s.name)} 闲置 ${s.idleSec} 秒 ${inline(s.url)}`),
-    ...(r.profiles ?? []).map(profileLine),
+    ...(r.profiles ?? []).map((p) => profileLine(p, r.driver.browser?.provider)),
     ...rulesLines(r.rules),
   ];
   return lines.join('\n');

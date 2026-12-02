@@ -21,7 +21,7 @@ import type { FocusKeeper } from './focus.ts';
 import type { ApprovalStore, Declaration, HostMode } from './approval-store.ts';
 import { declarationKey, normalizeDeclarations, sameDeclaration } from './declarations.ts';
 import type { ModeResolver } from './mode.ts';
-import { checkBrowserBinding, checkProfileKey, parseProfileArg, prepareProfileDir, profileInfo, profileKey, recordBrowserBinding, recordLogin } from './profiles.ts';
+import { checkBrowserBinding, checkProfileKey, parseProfileArg, precheckBrowserBinding, prepareProfileDir, profileInfo, profileKey, recordBrowserBinding, recordLogin } from './profiles.ts';
 import type { ProfileRef } from './profiles.ts';
 import { Recorder, isWrite, toWriteRecord } from './recorder.ts';
 import type { WriteRecord } from './recorder.ts';
@@ -388,6 +388,7 @@ export class SessionManager {
     this.deps.modes.refresh();
     if (this.deps.modes.state().error !== null) throw new E2kError('usage', '规则文件有错，修好之前不能 open', 'e2k rule list 看错误');
     this.openAllow(p, host);   // --allow 的写法和落点也先查：写错的参数不弹规则批准框
+    this.precheckBinding(host, arg);   // 任何闸门之前：浏览器对不上这个 profile 的记录，不为它弹任何框
     this.gateRules();
     const { ref, borrowed } = this.pickProfile(host, arg);
     const profile = profileKey(ref);
@@ -1087,6 +1088,24 @@ export class SessionManager {
     throw new E2kError('usage', `这个域名属于组 ${hg}，不能用组 ${arg.group} 的 profile`, `用 --profile ${hg}，或不指定`);
   }
 
+  // open、login 的预检（只让请求更早失败，不跳过任何闸，不改变放行结果）：这个 profile 的槽里还没有实例（要冷启动）时，
+  // 先只读地查一遍浏览器绑定，不一致就在任何弹框之前以 22 失败，免得人点完几个框才在启动时被拒。
+  // 只在能算出确定的 profile 时做：规则文件有待批改动时，批准会改变主机所属的组，从而改变 profile，这时不预检（弹框之后启动时照旧会查）；
+  // 参数、组、槽对不上（pickProfile 会报 usage）也交给后面原来的位置去报。槽里已有实例或正在启动的，启动时已经查过，不重复。
+  private precheckBinding(host: string, arg: ProfileRef | null): void {
+    const provider = this.deps.driver.browser?.provider;
+    if (provider === undefined || this.deps.modes.pending() !== null) return;
+    let key: string;
+    try {
+      key = profileKey(this.pickProfile(host, arg).ref);
+    } catch {
+      return;
+    }
+    const slot = this.slots.get(key);
+    if (slot !== undefined && (slot.instance !== undefined || slot.acquiring !== undefined)) return;
+    precheckBrowserBinding(this.deps.home, key, provider);
+  }
+
   // 在选定的 profile 里开一个不属于任何会话的页让人登录（设计 5.5）。登录窗口里 loginHosts 之外的写照只读规则拦。
   loginBegin(p: LoginBeginParams): Promise<{ loginId: string; note?: string }> {
     return this.track(() => this.beginLogin(p));
@@ -1208,6 +1227,7 @@ export class SessionManager {
     // 规则先刷新一遍：文件有错就不开登录页（和 open 一致）。
     this.deps.modes.refresh();
     if (this.deps.modes.state().error !== null) throw new E2kError('usage', '规则文件有错，修好之前不能 login', 'e2k rule list 看错误');
+    this.precheckBinding(host, arg);   // 任何闸门之前（和 open 一致）
     this.gateRules();
     const { ref } = this.pickProfile(host, arg);
     const profile = profileKey(ref);

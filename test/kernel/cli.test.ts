@@ -28,7 +28,7 @@ import { hangingDriver } from '../support/hanging-driver.ts';
 import { makeTmpHome } from '../support/tmp-home.ts';
 import { answeringDeny, approving, choosingMode, choosingModeOnly, denying, fakeDialog } from '../support/fake-dialog.ts';
 import { ApprovalStore } from '../../src/kernel/approval-store.ts';
-import { recordLogin } from '../../src/kernel/profiles.ts';
+import { prepareProfileDir, recordBrowserBinding, recordLogin } from '../../src/kernel/profiles.ts';
 import { approveRulesFile } from '../support/approve-rules.ts';
 import { noFocus } from '../../src/kernel/focus.ts';
 
@@ -891,6 +891,25 @@ test('status text prints one line per profile, slots included; "running" means a
   assert.match(out, /^profile admin@t1 用过，最近一次 login 2026-11-26T08:09:10\.000Z app\.example\.com$/m);
 });
 
+function statusWith(provider: string | undefined, profiles: unknown[]): StatusResult {
+  return { version: '0.1.0', pid: 1, home: '/x', driver: { name: 'fake', ...(provider === undefined ? {} : { browser: { provider, label: 'x', honorsNoStartupWindow: true } }),
+    capabilities: { networkInterception: true, crossProcessIframes: 'yes', nativeFormSubmit: 'yes', selectorDialect: 'playwright' } },
+    instance: 'stopped', sessions: [], profiles } as unknown as StatusResult;
+}
+
+test('status text: a profile line says which browser it is bound to, and when the kernel runs another one', () => {
+  const same = formatStatus(statusWith('playwright-chromium', [{ name: 'g', state: 'launched', lastLogin: null, bound: 'playwright-chromium' }]));
+  assert.match(same, /^profile g 用过，最近一次 login 无，绑定 playwright-chromium$/m);
+  const other = formatStatus(statusWith('ego-lite', [{ name: 'g', state: 'launched', lastLogin: null, bound: 'playwright-chromium' }]));
+  assert.match(other, /^profile g 用过，最近一次 login 无，绑定 playwright-chromium，当前内核是 ego-lite$/m);
+  const none = formatStatus(statusWith('ego-lite', [{ name: 'g', state: 'launched', lastLogin: null, bound: null }]));
+  assert.match(none, /^profile g 用过，最近一次 login 无$/m);
+  const unknownKernel = formatStatus(statusWith(undefined, [{ name: 'g', state: 'launched', lastLogin: null, bound: 'ego-lite' }]));
+  assert.match(unknownKernel, /^profile g 用过，最近一次 login 无，绑定 ego-lite$/m);
+  const old = formatStatus(statusWith('ego-lite', [{ name: 'g', state: 'launched', lastLogin: null }]));   // 旧内核没有 bound 字段
+  assert.match(old, /^profile g 用过，最近一次 login 无$/m);
+});
+
 test('status from an older kernel (no rules field) still formats', () => {
   const old = { version: '0.1.0', pid: 1, home: '/x', driver: { name: 'fake', capabilities: { networkInterception: true, crossProcessIframes: 'yes', nativeFormSubmit: 'yes', selectorDialect: 'playwright' } },
     instance: 'stopped', sessions: [], profiles: [] } as unknown as StatusResult;
@@ -1208,6 +1227,46 @@ test('doctor kernel-version: an old kernel without build (same version) is ok; a
   const d = await kernelVersionCheck('0.0.9', undefined);
   assert.equal(d.ok, false); assert.equal(d.detail, '内核 0.0.9，CLI 0.1.0');
   assert.equal((await kernelVersionCheck('0.1.0', build())).ok, true);
+});
+
+// ---- 浏览器绑定不一致只是提醒（A5）----
+
+function boundHome(provider: string): ReturnType<typeof makeTmpHome> {
+  const h = makeTmpHome();
+  prepareProfileDir(h.home, 'g');
+  recordBrowserBinding(h.home, 'g', provider);
+  return h;
+}
+const profileCheck = (checks: DocCheck[], name: string): DocCheck => checks.find((c) => c.name === `profile-${name}`) as DocCheck;
+const withBrowser = (provider: string): FakeDriver => { const d = new FakeDriver({ pages: pages() }); d.browser = { provider, label: provider, honorsNoStartupWindow: true }; return d; };
+
+test('doctor: a profile bound to another browser than the one doctor would use is ok but has a fix; a matching or unrecorded one has none', async () => {
+  const h = boundHome('playwright-chromium');
+  try {
+    const checks = await runDoctor(h.home, withBrowser('ego-lite'), 'e2k', async () => 'Aqua') as DocCheck[];
+    const g = profileCheck(checks, 'g');
+    assert.equal(g.ok, true); assert.match(g.detail, /绑定 playwright-chromium，当前浏览器是 ego-lite/);
+    assert.ok(g.fix !== undefined && g.fix.includes('--profile') && g.fix.includes('playwright-chromium'), g.fix);
+    assert.equal(profileCheck(checks, 'default').fix, undefined);
+    const same = await runDoctor(h.home, withBrowser('playwright-chromium'), 'e2k', async () => 'Aqua') as DocCheck[];
+    assert.equal(profileCheck(same, 'g').fix, undefined); assert.match(profileCheck(same, 'g').detail, /绑定 playwright-chromium$/);
+  } finally { h.cleanup(); }
+});
+
+test('doctor: with the kernel running the kernel\'s browser decides, not this CLI\'s driver', async () => {
+  const h = boundHome('playwright-chromium');
+  const k = await stubKernel(h.home, () => ({ ok: true, result: { version: '0.1.0', pid: 1, driver: { browser: { provider: 'ego-lite' } } } }));
+  try {
+    const checks = await runDoctor(h.home, withBrowser('playwright-chromium'), 'e2k', async () => 'Aqua') as DocCheck[];
+    assert.ok(profileCheck(checks, 'g').fix !== undefined);
+    assert.match(profileCheck(checks, 'g').detail, /当前浏览器是 ego-lite/);
+  } finally { await k.close(); h.cleanup(); }
+  const h2 = boundHome('ego-lite');
+  const k2 = await stubKernel(h2.home, () => ({ ok: true, result: { version: '0.1.0', pid: 1, driver: { browser: { provider: 'ego-lite' } } } }));
+  try {
+    const checks = await runDoctor(h2.home, withBrowser('playwright-chromium'), 'e2k', async () => 'Aqua') as DocCheck[];
+    assert.equal(profileCheck(checks, 'g').fix, undefined);
+  } finally { await k2.close(); h2.cleanup(); }
 });
 
 test('start runs until the stop signal and cleans up', async () => {

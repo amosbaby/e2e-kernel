@@ -4,7 +4,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { DEFAULT_PROFILE, checkBrowserBinding, listProfiles, recordBrowserBinding, parseProfileArg, prepareProfileDir, profileInfo, profileKey, recordLogin } from '../../src/kernel/profiles.ts';
+import { DEFAULT_PROFILE, checkBrowserBinding, listProfiles, precheckBrowserBinding, recordBrowserBinding, parseProfileArg, prepareProfileDir, profileInfo, profileKey, recordLogin } from '../../src/kernel/profiles.ts';
 import type { E2kError } from '../../src/shared/errors.ts';
 import { isSensitiveKey } from '../../src/shared/redact.ts';
 import { makeTmpHome } from '../support/tmp-home.ts';
@@ -26,7 +26,7 @@ test('default profile name', () => {
 
 test('a profile that does not exist is missing, and looking at it creates nothing', () => {
   const home = tmp();
-  assert.deepEqual(profileInfo(home, DEFAULT_PROFILE), { name: 'default', state: 'missing', lastLogin: null });
+  assert.deepEqual(profileInfo(home, DEFAULT_PROFILE), { name: 'default', state: 'missing', lastLogin: null, bound: null });
   assert.deepEqual(readdirSync(home.root), []);        // 没建 profiles 目录
 });
 
@@ -187,7 +187,7 @@ test('profileInfo and recordLogin take a key with a slot, and refuse anything th
   mkdirSync(join(home.profilesDir, 'admin@t1'), { recursive: true, mode: 0o700 });
   recordLogin(home, 'admin@t1', AT, 'app.example.com');
   assert.ok(lstatSync(join(home.profilesDir, 'admin@t1' + '.login.json')).isFile());
-  assert.deepEqual(profileInfo(home, 'admin@t1'), { name: 'admin@t1', state: 'never-launched', lastLogin: { at: AT.toISOString(), host: 'app.example.com' } });
+  assert.deepEqual(profileInfo(home, 'admin@t1'), { name: 'admin@t1', state: 'never-launched', lastLogin: { at: AT.toISOString(), host: 'app.example.com' }, bound: null });
   for (const bad of ['../x', 'a/b', 'Admin', 'a@b@c', '', 'a'.repeat(33), 'admin@']) {
     assert.throws(() => profileInfo(home, bad), /invalid profile name/, bad);
     assert.throws(() => { recordLogin(home, bad, AT, 'app.example.com'); }, /invalid profile name/, bad);
@@ -314,4 +314,35 @@ test('binding names and provider ids are validated', () => {
   const home = tmp();
   assert.throws(() => recordBrowserBinding(home, '../x', 'ego-lite'));
   assert.throws(() => recordBrowserBinding(home, 'g', 'Ego Lite'));
+});
+
+test('profileInfo.bound is the provider in the record next to the profile: null without a record or with one that cannot be read; reading creates nothing', () => {
+  const home = tmp();
+  assert.equal(profileInfo(home, 'g').bound, null);
+  assert.deepEqual(readdirSync(home.root), []);
+  prepareProfileDir(home, 'g');
+  assert.equal(profileInfo(home, 'g').bound, null);
+  recordBrowserBinding(home, 'g', 'ego-lite');
+  assert.equal(profileInfo(home, 'g').bound, 'ego-lite');
+  assert.deepEqual(listProfiles(home).map((p) => [p.name, p.bound]), [['default', null], ['g', 'ego-lite']]);
+  writeFileSync(join(home.profilesDir, 'g.browser.json'), '{"schema":1,"provider":"x","extra":1}');
+  assert.equal(profileInfo(home, 'g').bound, null);
+});
+
+test('precheckBrowserBinding refuses what checkBrowserBinding would, and writes and creates nothing', () => {
+  const home = tmp();
+  precheckBrowserBinding(home, 'g', 'ego-lite');   // 没有记录、目录也没有：放行
+  assert.deepEqual(readdirSync(home.root), []);
+  prepareProfileDir(home, 'g');
+  recordBrowserBinding(home, 'g', 'playwright-chromium');
+  const before = readdirSync(home.profilesDir).sort();
+  precheckBrowserBinding(home, 'g', 'playwright-chromium');
+  assert.throws(() => precheckBrowserBinding(home, 'g', 'ego-lite'), (e: E2kError) => e.code === 'needs-human' && /playwright-chromium/.test(e.message));
+  assert.deepEqual(readdirSync(home.profilesDir).sort(), before);
+  // 用过、没有记录：当作缺省的 playwright-chromium
+  writeFileSync(join(prepareProfileDir(home, 'old'), 'Cookies'), 'x');
+  precheckBrowserBinding(home, 'old', 'playwright-chromium');
+  assert.throws(() => precheckBrowserBinding(home, 'old', 'ego-lite'), (e: E2kError) => e.code === 'needs-human');
+  assert.equal(existsSync(join(home.profilesDir, 'old.browser.json')), false);
+  precheckBrowserBinding(home, '../x', 'ego-lite');   // 名字不合规：不在这里报
 });
