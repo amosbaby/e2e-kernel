@@ -243,6 +243,42 @@ test('over the socket: a changed rules.json makes open and login.begin answer wa
   assert.equal(dialog.requests.length, 1);
 });
 
+// ---- A6：待批框可见、等批日志折叠（R18、R26） ----
+
+test('over the socket: status lists the waiting dialog (kind, title, ageSec, expiresInSec) and answer 21 says which button to click; the reply carries no approvalId; 61 polls of one dialog leave 3 log lines, the last two with x30', async () => {
+  const h = tmpHome();
+  let t = 5_000_000;
+  const { dialog, release } = holdingDialog();
+  await started({ home: h, driver: new FakeDriver({ pages: pages() }), dialog, now: () => t });
+  writeFileSync(h.rulesFile, '{"version":1,"rules":[{"match":"example.com","mode":"readonly"}]}');
+  const waitLines = (): string[] => readFileSync(h.logFile, 'utf8').split('\n').filter((l) => / open \S+ wait-approval \d+ms/.test(l));
+  const pendingOf = async (): Promise<StatusResult['pendingApprovals']> => {
+    const st = await call(h, 'status', {}); assert.ok(st.ok); return (st.result as StatusResult).pendingApprovals;
+  };
+  assert.deepEqual(await pendingOf(), []);
+  let first: Awaited<ReturnType<typeof call>> | undefined;
+  for (let i = 0; i < 61; i++) {
+    const r = await call(h, 'open', { url: 'http://localhost:5173/' });   // 每次都是新的协议请求 id
+    assert.ok(!r.ok && r.error.code === 'wait-approval');
+    first ??= r;
+    t += 1000;
+  }
+  assert.ok(first !== undefined && !first.ok);
+  assert.deepEqual(Object.keys(first.error).sort(), ['code', 'message', 'next']);
+  assert.match(first.error.next ?? '', /^请人点弹框「e2k：域名规则改了」的「批准」，还剩 \d+ 秒$/);
+  const lines = waitLines();
+  assert.equal(lines.length, 3);
+  assert.ok(!/ x\d+$/.test(lines[0]!), 'the first line has no count');
+  assert.match(lines[1]!, / x30$/);
+  assert.match(lines[2]!, / x30$/);
+  const [p] = await pendingOf();
+  assert.deepEqual([p!.kind, p!.state, p!.title, p!.ageSec, p!.expiresInSec === null ? null : 120 - p!.expiresInSec], ['rules', 'showing', 'e2k：域名规则改了', 61, 61]);
+  assert.match(p!.id, /^a-[0-9a-f]{6}$/);
+  release();
+  await sleep(5);
+  assert.deepEqual(await pendingOf(), [], 'answered: no longer waiting');
+});
+
 // ---- R11：批准记录读不了就不启动；丢了就按只读兜底 ----
 
 const APP_HOST = 'app.example.com';

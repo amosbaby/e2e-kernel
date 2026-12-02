@@ -154,12 +154,16 @@ interface Entry {
   id: string; kind: ApprovalKind; req: DialogRequest; approveButtons: string[];
   state: 'queued' | 'showing' | 'approved' | 'claimed' | 'denied';
   button?: string;
+  queuedAt: number;      // 入队时刻（毫秒），ageSec 从这里算
+  shownAt?: number;      // pump 置 showing 的时刻，expiresInSec 从这里算
   ttlMs?: number;        // 批准后有效多久：超过还没被 forget 的，下一次同键的 ask 当作没有，重新排队
   approvedAt?: number;
 }
 
-export function pendingError(id: string, what: string): E2kError {
-  return new E2kError('wait-approval', `等人在弹框里批准：${what}（请求 ${id}）`, '人点完以后，原样重试这条命令');
+// status 里列的待批框（R18）：只有标题、种类、状态和时间，不带框里的正文。标题是人在弹框上看到的那一行（不含「（请求 id）」后缀）。
+export interface PendingApproval {
+  id: string; kind: ApprovalKind; title: string; state: 'queued' | 'showing';
+  ageSec: number; expiresInSec: number | null;
 }
 
 // 待批表。结果在内存里按内容键存放，调用方重试时靠同一个键对上；ask 同步返回，框在后台弹。
@@ -213,7 +217,7 @@ export class Approvals {
     const last = this.lastDenied.get(kind);
     if (last !== undefined && t - last < COOLING_MS) return { status: 'denied', cooling: true };
     if (this.showing === null && this.shownRecently(t) >= RATE_MAX_SHOWN) return { status: 'unavailable', why: '弹框太频繁，请人看一下' };
-    const entry: Entry = { id: this.freshId(), kind, req, approveButtons: [...approveButtons], state: 'queued', ...(o.ttlMs === undefined ? {} : { ttlMs: o.ttlMs }) };
+    const entry: Entry = { id: this.freshId(), kind, req, approveButtons: [...approveButtons], state: 'queued', queuedAt: t, ...(o.ttlMs === undefined ? {} : { ttlMs: o.ttlMs }) };
     this.entries.set(key, entry);
     this.queue.push(key);
     this.pump();
@@ -256,6 +260,41 @@ export class Approvals {
     }
   }
 
+  // 还在等人的框（排队的和正在弹的），按进来的先后。claimed、approved、denied 的不算。
+  pending(): PendingApproval[] {
+    const t = this.now();
+    const out: PendingApproval[] = [];
+    for (const e of this.entries.values()) {
+      if (e.state !== 'queued' && e.state !== 'showing') continue;
+      out.push({ id: e.id, kind: e.kind, title: e.req.title, state: e.state, ageSec: Math.floor((t - e.queuedAt) / 1000), expiresInSec: this.expiresIn(e, t) });
+    }
+    return out;
+  }
+
+  private expiresIn(e: Entry, t: number): number | null {
+    if (e.state !== 'showing' || e.shownAt === undefined) return null;
+    return Math.max(0, e.req.timeoutSec - Math.floor((t - e.shownAt) / 1000));
+  }
+
+  // 21 的错误：message 格式固定（run-case 和 main 靠「（请求 a-xxxxxx）」抠 id）；next 说清点哪个框的哪个按钮、还剩多久或前面还有几个框。
+  // approvalId 只给日志折叠用，不进协议回应。键对不上正在等的条目是内核自己的错，不编一句话。
+  pendingError(key: string, what: string): E2kError {
+    const e = this.entries.get(key);
+    if (e === undefined || (e.state !== 'queued' && e.state !== 'showing')) throw new E2kError('internal', '待批请求不在等待中');
+    const buttons = e.approveButtons.map((b) => `「${b}」`).join('或');
+    const which = buttons === '' ? `请人看弹框「${e.req.title}」，它没有批准按钮，只能拒绝` : `请人点弹框「${e.req.title}」的${buttons}`;
+    let next: string;
+    if (e.state === 'showing') {
+      next = `${which}，还剩 ${this.expiresIn(e, this.now()) ?? 0} 秒`;
+    } else {
+      const ahead = (this.showing === null ? 0 : 1) + this.queue.slice(0, this.queue.indexOf(key)).filter((k) => this.entries.get(k)?.state === 'queued').length;
+      next = `${which}，它在排队，前面还有 ${ahead} 个框`;
+    }
+    const err = new E2kError('wait-approval', `等人在弹框里批准：${what}（请求 ${e.id}）`, next);
+    err.approvalId = e.id;
+    return err;
+  }
+
   private shownRecently(t: number): number {
     this.shown = this.shown.filter((x) => t - x < RATE_WINDOW_MS);
     return this.shown.length;
@@ -288,6 +327,7 @@ export class Approvals {
       }
       this.shown.push(t);
       entry.state = 'showing';
+      entry.shownAt = t;
       this.showing = key;
       void this.run(key, entry);
     }

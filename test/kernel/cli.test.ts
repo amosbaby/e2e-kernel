@@ -1126,6 +1126,30 @@ test('status text prints the kernel line: commit, build time, start time, browse
   assert.match(formatStatus(none), /^内核 未知 构建于 未知 启动于 2026-12-02T01:02:03\.000Z，浏览器 未知$/m);
 });
 
+test('status text: a kernel that returns a malformed build prints no kernel line instead of throwing', () => {
+  const base = { version: '0.1.0', pid: 1, home: '/x', driver: { name: 'fake', capabilities: { networkInterception: true, crossProcessIframes: 'yes', nativeFormSubmit: 'yes', selectorDialect: 'playwright' } },
+    instance: 'stopped', sessions: [], profiles: [] };
+  for (const build of [null, 'x', 42, [], true]) {
+    const out = (): string => formatStatus({ ...base, build } as unknown as StatusResult);
+    assert.doesNotThrow(out, JSON.stringify(build));
+    assert.ok(!out().includes('内核 '), JSON.stringify(build));
+  }
+  assert.match(formatStatus({ ...base, build: { commit: 5, builtAt: null, startedAt: 7 } } as unknown as StatusResult), /^内核 未知 构建于 未知 启动于 未知，浏览器 未知$/m);
+});
+
+test('status text lists each pending dialog: id, title, kind, queued or showing with the time left, and an older kernel without the field still formats', () => {
+  const st = { version: '0.1.0', pid: 1, home: '/x', driver: { name: 'fake', capabilities: { networkInterception: true, crossProcessIframes: 'yes', nativeFormSubmit: 'yes', selectorDialect: 'playwright' } },
+    instance: 'stopped', sessions: [], profiles: [], pendingApprovals: [
+      { id: 'a-1b2c3d', kind: 'rules', title: 'e2k：域名规则改了', state: 'showing', ageSec: 12, expiresInSec: 108 },
+      { id: 'a-4e5f60', kind: 'deny-open', title: 'e2k：打开不允许的域名', state: 'queued', ageSec: 3, expiresInSec: null }, 'junk', null, { id: 5 }] } as unknown as StatusResult;
+  const out = formatStatus(st);
+  assert.match(out, /^待批弹框 a-1b2c3d「e2k：域名规则改了」（rules）正在弹出，还剩 108 秒，已等 12 秒$/m);
+  assert.match(out, /^待批弹框 a-4e5f60「e2k：打开不允许的域名」（deny-open）在排队，已等 3 秒$/m);
+  assert.equal(out.split('\n').filter((l) => l.startsWith('待批弹框')).length, 2);
+  assert.ok(!formatStatus({ ...st, pendingApprovals: [] } as unknown as StatusResult).includes('待批弹框'));
+  assert.doesNotThrow(() => formatStatus({ ...st, pendingApprovals: undefined } as unknown as StatusResult));
+});
+
 const KERNEL_OLDER = '内核比这个 CLI 旧：请人重启内核（status 里看它的启动时间和提交）';
 const unexpectedKey = (message: string): Response => ({ v: 1, id: 'x', ok: false, error: { code: 'usage', message } });
 const rejected = async (r: Response): Promise<E2kError> => {

@@ -5,6 +5,7 @@ export type ErrorCode = (typeof ERROR_CODES)[number];
 export class E2kError extends Error {
   code: ErrorCode;
   next?: string;
+  approvalId?: string;   // 只给内核日志折叠用（R26）：不进协议回应
 
   constructor(code: ErrorCode, message: string, next?: string) {
     super(message);

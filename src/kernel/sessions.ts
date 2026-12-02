@@ -15,7 +15,7 @@ import type { CloseParams, CloseResult, LoginBeginParams, Mode, OpenParams, Open
   from '../shared/protocol.ts';
 import { redactText, redactUrl, safely } from '../shared/redact.ts';
 import { MAX_SNAPSHOT, exitFor, redactCap, runOps } from './executor.ts';
-import { checkDialogText, pendingError } from './approval.ts';
+import { checkDialogText } from './approval.ts';
 import type { ApprovalState, Approvals, DialogRequest } from './approval.ts';
 import type { FocusKeeper } from './focus.ts';
 import type { ApprovalStore, Declaration, HostMode } from './approval-store.ts';
@@ -485,7 +485,7 @@ export class SessionManager {
     const asked = approvals.ask(key, 'deny-open', request, canWrite ? ['只读', '可写'] : ['只读'], { ttlMs: DENY_TTL_MS });
     switch (asked.status) {
       case 'pending':
-        throw pendingError(asked.id, '打开不允许的域名');
+        throw approvals.pendingError(key, '打开不允许的域名');
       case 'denied':
         if (asked.cooling) throw new E2kError('usage', '刚被人拒过，过一会儿再试', '等一分钟再试');
         throw new E2kError('usage', '人拒绝了打开这个不允许的域名', '内核重启前同一个请求不会再问');
@@ -516,7 +516,7 @@ export class SessionManager {
     const asked = approvals.ask(key, 'borrow', request, ['允许'], { ttlMs: DENY_TTL_MS });
     switch (asked.status) {
       case 'pending':
-        throw pendingError(asked.id, '借用含不允许的域名的组');
+        throw approvals.pendingError(key, '借用含不允许的域名的组');
       case 'denied':
         if (asked.cooling) throw new E2kError('usage', '刚被人拒过，过一会儿再试', '等一分钟再试');
         throw new E2kError('usage', '人拒绝了借用这个含不允许的域名的组', '内核重启前同一个请求不会再问');
@@ -550,7 +550,7 @@ export class SessionManager {
     const asked = approvals.ask(key, 'record', request, ['只录视频', '视频和 trace'], { ttlMs: DENY_TTL_MS });
     switch (asked.status) {
       case 'pending':
-        throw pendingError(asked.id, '录制会话');
+        throw approvals.pendingError(key, '录制会话');
       case 'denied':
         if (asked.cooling) throw new E2kError('usage', '刚被人拒过，过一会儿再试', '等一分钟再试');
         throw new E2kError('usage', '人拒绝了录制', '内核重启前同一个请求不会再问；不加 --record 就不录');
@@ -886,7 +886,7 @@ export class SessionManager {
       case 'pending':
         // 真有框在等人才登记（弹不出、冷却里拒绝的，待批表里没有这个键）。
         this.askedWrites.set(denyKey, (this.askedWrites.get(denyKey) ?? new Set<string>()).add(key));
-        return { ...none, error: pendingError(asked.id, '放行写请求的声明') };
+        return { ...none, error: approvals.pendingError(key, '放行写请求的声明') };
       case 'denied':
         if (asked.cooling) return { ...none, error: new E2kError('usage', '刚被人拒过，过一会儿再试', '换成别的声明，或等一分钟再试；内核重启前被拒的同一组声明不会再问') };
         this.deniedWrites.add(denyKey);
@@ -929,7 +929,7 @@ export class SessionManager {
     const asked = approvals.ask(key, 'deny-writes', this.writesRequest(s, top, pending, true), ['放行'], { ttlMs: DENY_TTL_MS });
     switch (asked.status) {
       case 'pending':
-        return { ...none, error: pendingError(asked.id, '放行写请求的声明（不允许的域名）') };
+        return { ...none, error: approvals.pendingError(key, '放行写请求的声明（不允许的域名）') };
       case 'denied':
         if (asked.cooling) return { ...none, error: new E2kError('usage', '刚被人拒过，过一会儿再试', '等一分钟再试') };
         return { ...none, error: new E2kError('usage', '人拒绝了这些放行声明', '这个会话里同一组声明不会再问；要放行请换成别的声明') };
@@ -1046,7 +1046,7 @@ export class SessionManager {
       const asked = approvals.ask(key, 'rules', request, tooLong ? [] : ['批准']);
       switch (asked.status) {
         case 'pending':
-          throw pendingError(asked.id, '域名规则的改动');
+          throw approvals.pendingError(key, '域名规则的改动');
         case 'denied':
           if (asked.cooling) throw new E2kError('usage', '刚被人拒过，过一会儿再试', '把 rules.json 改回去或改成别的再试；内核重启前同一份改动不会再问');
           if (tooLong) {
@@ -1159,7 +1159,7 @@ export class SessionManager {
       buttons: ['不登录', '默认', '更严…'], defaultButton: '不登录', timeoutSec: APPROVAL_TIMEOUT_SEC,
     };
     const asked = approvals.ask(key, 'login', first, ['默认', '更严…']);
-    if (asked.status === 'pending') throw pendingError(asked.id, '在新域名上登录，选模式');
+    if (asked.status === 'pending') throw approvals.pendingError(key, '在新域名上登录，选模式');
     if (asked.status !== 'approved') return refused(asked);
     if (asked.button === '默认') {
       record('default');
@@ -1174,7 +1174,7 @@ export class SessionManager {
       buttons: ['不登录', '只读', '不允许'], defaultButton: '不登录', timeoutSec: APPROVAL_TIMEOUT_SEC,
     };
     const strict = approvals.ask(strictKey, 'login', second, ['只读', '不允许']);
-    if (strict.status === 'pending') throw pendingError(strict.id, '在新域名上登录，选更严的模式');
+    if (strict.status === 'pending') throw approvals.pendingError(strictKey, '在新域名上登录，选更严的模式');
     if (strict.status !== 'approved') return refused(strict);
     if (strict.button !== '只读' && strict.button !== '不允许') throw new E2kError('internal', '登录的答复对不上');   // 不放行
     record(strict.button === '只读' ? 'readonly' : 'deny');
@@ -1198,7 +1198,7 @@ export class SessionManager {
     const asked = approvals.ask(key, 'deny-login', request, ['登录'], { ttlMs: DENY_TTL_MS });
     switch (asked.status) {
       case 'pending':
-        throw pendingError(asked.id, '在不允许的域名上登录');
+        throw approvals.pendingError(key, '在不允许的域名上登录');
       case 'denied':
         if (asked.cooling) throw new E2kError('usage', '刚被人拒过，过一会儿再试', '等一分钟再试');
         throw new E2kError('usage', '人拒绝了在这个不允许的域名上登录', '内核重启前同一个请求不会再问');

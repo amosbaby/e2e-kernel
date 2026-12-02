@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
-import { Approvals, checkDialogText, defaultExec, noDialog, headlessDialog, osascriptDialog, pendingError } from '../../src/kernel/approval.ts';
+import { Approvals, checkDialogText, defaultExec, noDialog, headlessDialog, osascriptDialog } from '../../src/kernel/approval.ts';
 import type { DialogRequest, DialogResult, ExecFn } from '../../src/kernel/approval.ts';
 import type { E2kError } from '../../src/shared/errors.ts';
 import { METHODS, exitCodeFor, parseRequest } from '../../src/shared/protocol.ts';
@@ -626,12 +626,90 @@ test('Approvals.ask: the default button cannot approve, and the approve buttons 
   assert.equal(a.ask('k', 'rules', req(), ['允许']).status, 'pending');   // 没留下半截状态
 });
 
-test('pendingError is exit 21 with a retry hint', () => {
-  const e = pendingError('a-1b2c3d', '改规则');
+test('pendingError is exit 21 with a retry hint, the id of the entry, and says which dialog to click and for how long', () => {
+  const c = clock();
+  const a = new Approvals(manualDialog().dialog, () => {}, { now: c.now, newId: () => 'a-1b2c3d' });
+  a.ask('k', 'rules', req({ title: '改规则', timeoutSec: 120 }), ['允许']);
+  const e = a.pendingError('k', '改规则');
   assert.equal(e.code, 'wait-approval');
   assert.equal(exitCodeFor(e.code), 21);
   assert.equal(e.message, '等人在弹框里批准：改规则（请求 a-1b2c3d）');
-  assert.equal(e.next, '人点完以后，原样重试这条命令');
+  assert.equal(e.next, '请人点弹框「改规则」的「允许」，还剩 120 秒');
+  assert.equal(e.approvalId, 'a-1b2c3d');
+});
+
+// ---- 待批框可见（R18） ----
+
+function twoBoxes() {
+  const c = clock();
+  const m = manualDialog();
+  let n = 0;
+  const a = new Approvals(m.dialog, () => {}, { now: c.now, newId: () => `a-00000${++n}` });
+  return { c, m, a };
+}
+
+test('pending() lists the showing and the queued box with their state; ageSec grows and expiresInSec counts down only for the showing one', () => {
+  const { c, a } = twoBoxes();
+  assert.deepEqual(a.pending(), []);
+  a.ask('one', 'rules', req({ title: '第一个', timeoutSec: 120 }), ['允许']);
+  c.advance(5_000);
+  a.ask('two', 'writes', req({ title: '第二个', timeoutSec: 60 }), ['允许']);
+  c.advance(7_400);
+  assert.deepEqual(a.pending(), [
+    { id: 'a-000001', kind: 'rules', title: '第一个', state: 'showing', ageSec: 12, expiresInSec: 108 },
+    { id: 'a-000002', kind: 'writes', title: '第二个', state: 'queued', ageSec: 7, expiresInSec: null },
+  ]);
+  c.advance(10_000);
+  const later = a.pending();
+  assert.deepEqual(later.map((p) => [p.ageSec, p.expiresInSec]), [[22, 98], [17, null]]);
+});
+
+test('pending() leaves out claimed, approved and denied entries', async () => {
+  const { m, a } = twoBoxes();
+  a.ask('rec', 'record', req(), ['允许']);
+  await m.release({ kind: 'button', button: '允许' });
+  assert.deepEqual(a.pending(), [], 'approved');
+  assert.equal(a.claim('rec'), true);
+  assert.deepEqual(a.pending(), [], 'claimed');
+  a.ask('no', 'writes', req(), ['允许']);
+  await m.release({ kind: 'button', button: '不允许' });
+  assert.equal(a.stateOf('no'), 'denied');
+  assert.deepEqual(a.pending(), [], 'denied');
+});
+
+test('pending() carries the dialog title as the dialog was asked (no request id added) and nothing else of the request', () => {
+  const { a } = twoBoxes();
+  a.ask('k', 'deny-open', req({ title: 'e2k：打开不允许的域名 app.example.com', lines: ['正文一行', '正文二行'] }), ['允许']);
+  const [p] = a.pending();
+  assert.deepEqual(Object.keys(p!).sort(), ['ageSec', 'expiresInSec', 'id', 'kind', 'state', 'title']);
+  assert.ok(!JSON.stringify(a.pending()).includes('正文'));
+});
+
+test('pendingError: message keeps the 请求 id shape run-case parses; a queued box says it is waiting in line and how many are ahead; several approve buttons join with 或', () => {
+  const { c, a } = twoBoxes();
+  a.ask('one', 'rules', req({ title: '第一个', timeoutSec: 120 }), ['允许']);
+  a.ask('two', 'writes', req({ title: '第二个', timeoutSec: 60, buttons: ['拒绝', '只读', '可写'], defaultButton: '拒绝' }), ['只读', '可写']);
+  a.ask('three', 'login', req({ title: '第三个' }), ['允许']);
+  c.advance(30_000);
+  const first = a.pendingError('one', '改规则');
+  assert.match(first.message, /请求 (a-[0-9a-f]{6})/);
+  assert.equal(first.next, '请人点弹框「第一个」的「允许」，还剩 90 秒');
+  const second = a.pendingError('two', '放行写');
+  assert.match(second.message, /^等人在弹框里批准：放行写（请求 a-[0-9a-f]{6}）$/);
+  assert.equal(second.next, '请人点弹框「第二个」的「只读」或「可写」，它在排队，前面还有 1 个框');
+  assert.equal(second.approvalId, 'a-000002');
+  assert.equal(a.pendingError('three', 'x').next, '请人点弹框「第三个」的「允许」，它在排队，前面还有 2 个框');
+});
+
+test('pendingError: a box with no approving button (it can only be refused) says so instead of naming a button', () => {
+  const { a } = twoBoxes();
+  a.ask('k', 'rules', req({ title: '太长', buttons: ['拒绝'], defaultButton: '拒绝' }), []);
+  assert.equal(a.pendingError('k', 'x').next, '请人看弹框「太长」，它没有批准按钮，只能拒绝，还剩 30 秒');
+});
+
+test('pendingError: a key that is not waiting any more is an internal error, not a made-up message', () => {
+  const { a } = twoBoxes();
+  assert.throws(() => a.pendingError('nope', 'x'), (e: E2kError) => e.code === 'internal');
 });
 
 // ---- 没有经协议批准的路 ----

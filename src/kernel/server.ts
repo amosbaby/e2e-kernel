@@ -13,7 +13,8 @@ import type { Request, Response, SessionInfo } from '../shared/protocol.ts';
 import { redactDeep, redactText, safely } from '../shared/redact.ts';
 import { kernelVersion, readBuildInfo, repoRootDir } from '../shared/version.ts';
 import { Approvals, osascriptDialog } from './approval.ts';
-import type { Dialog } from './approval.ts';
+import type { Dialog, PendingApproval } from './approval.ts';
+import { WaitLogFolder } from './wait-log.ts';
 import { macFocus } from './focus.ts';
 import type { FocusKeeper } from './focus.ts';
 import type { RulesState } from './mode.ts';
@@ -31,6 +32,7 @@ export interface KernelOptions {
   stopDeadlineMs?: number;   // stop() 等会话收尾的期限，过了就直接停浏览器实例并退出
   dialog?: Dialog;           // 向人弹确认框的实现，缺省是 macOS 原生对话框；测试和 --no-dialogs 传别的
   focus?: FocusKeeper;       // 把前台还给用户应用的实现，缺省 macFocus()（非 macOS 上什么也不做）；测试一律传 noFocus 或假的
+  now?: () => number;        // 时钟（毫秒）：待批框的计时和等批日志折叠用，测试传假的；缺省 Date.now
   headless?: boolean;        // 无头内核（e2k start --headless）：浏览器无头、不弹框、不能 login；浏览器本身无不无头由 driver 决定，这里只管内核的行为
 }
 // abort()：关停进行中时再来一次停止信号用——不再等任何期限，直接停浏览器实例、断开连接、清理文件。
@@ -39,7 +41,7 @@ export interface KernelHandle { stop(): Promise<void>; abort(): Promise<void> }
 // features 是 PROTOCOL_FEATURES。旧内核没有这个字段。
 export interface BuildStatus { commit: string | null; builtAt: string | null; startedAt: string; features: number }
 export interface StatusResult { version: string; pid: number; home: string; build: BuildStatus;
-  driver: { name: string; capabilities: Capabilities; browser?: BrowserInfo }; instance: 'stopped' | 'running'; sessions: SessionInfo[]; profiles: ProfileInfo[]; rules: RulesState; headless?: true }
+  driver: { name: string; capabilities: Capabilities; browser?: BrowserInfo }; instance: 'stopped' | 'running'; sessions: SessionInfo[]; profiles: ProfileInfo[]; rules: RulesState; pendingApprovals: PendingApproval[]; headless?: true }
 
 const DEFAULT_IDLE_MS = 15 * 60_000;
 const DEFAULT_KEEP_RUNS = 20;
@@ -311,11 +313,14 @@ function serve(o: KernelOptions, server: Server, log: KernelLog, pidFile: string
   const modes = createRulesResolver(home.rulesFile, store);
   const dialog = o.dialog ?? osascriptDialog();
   dialog.prepare?.();   // 提前问 launchctl：弹不出框的内核，第一次要批准的 ask 就能直接回 22
+  const clock = o.now ?? Date.now;
+  const approvals = new Approvals(dialog, (line) => { log.write(line); }, { now: clock });
+  const waitLog = new WaitLogFolder(clock, () => approvals.pending().map((p) => p.id));
   const sessions = new SessionManager({
     driver: trackInstances(driver, instances), home, modes, store, policy,
     idleMs: o.idleMs ?? DEFAULT_IDLE_MS, keepRuns: o.keepRuns ?? DEFAULT_KEEP_RUNS, now: () => new Date(),
     kernelVersion: version, log: (line) => { log.write(line); },
-    approvals: new Approvals(dialog, (line) => { log.write(line); }),
+    approvals,
     ...(o.headless === true ? { headless: true } : {}),
     focus: o.focus ?? macFocus({ log: (line) => { log.write(line); }, isOurBrowser: (id) => id === driver.browser?.bundleId }),
   });
@@ -328,7 +333,7 @@ function serve(o: KernelOptions, server: Server, log: KernelLog, pidFile: string
     return {
       version, pid: process.pid, home: home.root, build: { ...build }, driver: { name: driver.name, capabilities: { ...driver.capabilities }, ...(driver.browser === undefined ? {} : { browser: { ...driver.browser } }) },
       instance: sessions.instanceState(), sessions: sessions.list(),
-      profiles: listProfiles(home), rules: modes.state(),
+      profiles: listProfiles(home), rules: modes.state(), pendingApprovals: approvals.pending(),
       ...(o.headless === true ? { headless: true as const } : {}),
     };
   };
@@ -374,6 +379,7 @@ function serve(o: KernelOptions, server: Server, log: KernelLog, pidFile: string
     const started = Date.now();
     let id = '-';
     let method = '-';
+    let approvalId: string | undefined;
     let resp: Response;
     try {
       const req = parseRequest(line);
@@ -381,10 +387,14 @@ function serve(o: KernelOptions, server: Server, log: KernelLog, pidFile: string
       method = req.method;
       resp = { v: PROTOCOL_VERSION, id, ok: true, result: await dispatch(req) };
     } catch (e) {
+      if (e instanceof E2kError && e.code === 'wait-approval') approvalId = e.approvalId;
       resp = { v: PROTOCOL_VERSION, id, ok: false, error: wireError(e, method, id) };
     }
     const out = encode(resp);
-    log.write(`${method} ${id} ${out.code} ${Date.now() - started}ms`);
+    const entry = `${method} ${id} ${out.code} ${Date.now() - started}ms`;
+    // 等批的重试按待批 id 折叠成少数几行；别的回应照旧一条一行。
+    const toLog = out.code === 'wait-approval' && approvalId !== undefined ? waitLog.line(approvalId, entry) : entry;
+    if (toLog !== null) log.write(toLog);
     return `${out.line}\n`;
   };
 

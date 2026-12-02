@@ -187,11 +187,35 @@ function rulesLines(rules: StatusResult['rules'] | undefined): string[] {
   ];
 }
 
+// 内核回的 build 不是对象（null、字符串、数字、数组）就当它没有；里面的字段不是字符串的按「未知」处理。旧内核没有 build。
+const textOr = (v: unknown, other: string): string => (typeof v === 'string' ? v : other);
+function buildLines(r: StatusResult): string[] {
+  const b: unknown = r.build;
+  if (typeof b !== 'object' || b === null || Array.isArray(b)) return [];
+  const f = b as Record<string, unknown>;
+  return [`内核 ${inline(textOr(f['commit'], '未知'))} 构建于 ${inline(textOr(f['builtAt'], '未知'))} 启动于 ${inline(textOr(f['startedAt'], '未知'))}，浏览器 ${inline(r.driver.browser?.provider ?? '未知')}`];
+}
+
+// 待批的弹框：旧内核没有这个字段，形状不对的项跳过，不抛。
+function pendingLines(list: unknown): string[] {
+  if (!Array.isArray(list)) return [];
+  const out: string[] = [];
+  for (const item of list as unknown[]) {
+    if (typeof item !== 'object' || item === null) continue;
+    const p = item as Record<string, unknown>;
+    if (typeof p['id'] !== 'string' || typeof p['title'] !== 'string' || typeof p['kind'] !== 'string') continue;
+    const waited = typeof p['ageSec'] === 'number' ? `已等 ${p['ageSec']} 秒` : '';
+    const state = p['state'] === 'queued' ? '在排队' : typeof p['expiresInSec'] === 'number' ? `正在弹出，还剩 ${p['expiresInSec']} 秒` : '正在弹出';
+    out.push(`待批弹框 ${inline(p['id'])}「${inline(p['title'])}」（${inline(p['kind'])}）${[state, waited].filter((x) => x !== '').join('，')}`);
+  }
+  return out;
+}
+
 export function formatStatus(r: StatusResult): string {
   const c = r.driver.capabilities;
   const lines = [
     `版本 ${inline(r.version)}  pid ${r.pid}`,
-    ...(r.build === undefined ? [] : [`内核 ${inline(r.build.commit ?? '未知')} 构建于 ${inline(r.build.builtAt ?? '未知')} 启动于 ${inline(r.build.startedAt)}，浏览器 ${inline(r.driver.browser?.provider ?? '未知')}`]),
+    ...buildLines(r),
     `状态目录 ${inline(r.home)}`,
     `驱动 ${inline(r.driver.name)}（网络拦截 ${c.networkInterception ? '能' : '不能'}，跨进程 iframe ${inline(c.crossProcessIframes)}，` +
       `原生表单提交 ${inline(c.nativeFormSubmit)}，SharedWorker ${inline(c.sharedWorkers ?? 'unknown')}，选择器 ${inline(c.selectorDialect)}）`,
@@ -200,6 +224,7 @@ export function formatStatus(r: StatusResult): string {
     ...r.sessions.map((s) => `  ${inline(s.session)} ${inline(s.name)} 闲置 ${s.idleSec} 秒 ${inline(s.url)}`),
     ...(r.profiles ?? []).map((p) => profileLine(p, r.driver.browser?.provider)),
     ...rulesLines(r.rules),
+    ...pendingLines(r.pendingApprovals),
   ];
   return lines.join('\n');
 }
