@@ -210,6 +210,36 @@ test('an eval result is recorded redacted and capped at 1000 characters; the ste
   assert.ok((long.output as string).endsWith('…[truncated 5002]') && (long.output as string).length > 4000);
 });
 
+test('eval results with credentials in nested or escaped shapes are redacted, ordinary ones are kept', async () => {
+  const pw = ['hun', 'ter2'].join('');
+  const at = ['fake', 'AT', 'x1'].join('');
+  const secrets: Array<[string, unknown, string[]]> = [
+    ['json text, array value', JSON.stringify({ password: [pw] }), [pw]],
+    ['json text, object value', JSON.stringify({ credentials: { user: 'bob', note: pw } }), [pw]],
+    ['two layers of json text', JSON.stringify(JSON.stringify({ pin: '1234' })), ['1234']],
+    ['three layers (persisted state)', JSON.stringify({ 'persist:root': JSON.stringify({ user: JSON.stringify({ accessToken: at, pin: '9876' }) }) }), [at, '9876']],
+    ['object result, array value', { password: [pw] }, [pw]],
+    ['object result, name/value pairs', [{ name: 'password', value: pw }, { name: 'city', value: 'Paris' }], [pw]],
+    ['markup', `<form><input name="api_key" value="${pw}"><input value="${pw}" name="password"></form>`, [pw]],
+    ['xml text', `<Login><Password>${pw}</Password></Login>`, [pw]],
+  ];
+  for (const [label, value, leaks] of secrets) {
+    const p = withPage(evalPage, { evaluate: async () => value });
+    const [r] = await runOps(p, [{ op: 'eval', js: 'x' }], ctx);
+    const rec = recorder.actions[recorder.actions.length - 1]!.output!;
+    for (const leak of leaks) {
+      assert.ok(!(r!.output as string).includes(leak), `${label} (response)`);
+      assert.ok(!rec.includes(leak), `${label} (record)`);
+    }
+  }
+  const ok = withPage(evalPage, { evaluate: async () => ({ items: [{ name: 'city', value: 'Paris' }], pinned: true, option: 'a' }) });
+  const [r] = await runOps(ok, [{ op: 'eval', js: 'x' }], ctx);
+  assert.equal(r!.output, '{"items":[{"name":"city","value":"Paris"}],"pinned":true,"option":"a"}');
+  const html = withPage(evalPage, { evaluate: async () => '<input name="city" value="Paris">' });
+  const [h] = await runOps(html, [{ op: 'eval', js: 'x' }], ctx);
+  assert.equal(h!.output, JSON.stringify('<input name="city" value="Paris">'));
+});
+
 test('eval redacts the whole result before cutting it: a token straddling character 1000 leaves no fragment', async () => {
   const straddle = 'x'.repeat(980) + ' ' + jwt + ' tail';
   const p = withPage(page, { evaluate: async () => straddle });

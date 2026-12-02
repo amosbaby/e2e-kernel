@@ -17,16 +17,22 @@ export function safely(redact: () => string): string {
   }
 }
 
-const SENSITIVE_PARTS = ['password', 'passwd', 'pwd', 'secret', 'token', 'auth', 'cookie', 'apikey', 'api_key', 'api-key',
-  'credential', 'signature', 'csrf', 'xsrf', 'sessionid', 'session_id', 'session-id'];
-const SENSITIVE_EXACT = new Set(['pw', 'pass', 'otp', 'sid', 'sig']);
+// 子串：键里出现就算（小写后比）。不收单独的 `pass`、`pin`、`code`：`compass`、`pinned`、`spinner` 里也有。
+const SENSITIVE_PARTS = ['password', 'passwd', 'pwd', 'passphrase', 'passcode', 'secret', 'token', 'auth', 'cookie', 'apikey', 'api_key', 'api-key',
+  'credential', 'signature', 'csrf', 'xsrf', 'sessionid', 'session_id', 'session-id', 'sessid', 'laravel_session', 'samlresponse',
+  'privatekey', 'private_key', 'private-key', 'accesskey', 'access_key', 'access-key', 'clientkey', 'client_key', 'client-key',
+  'onetimecode', 'one_time_code', 'one-time-code'];
+// 精确：整个键，或键按非字母数字、驼峰拆出的某一段（`otp_code`、`mfa_code`、`connect.sid`、`userPin`）。
+const SENSITIVE_EXACT = new Set(['pw', 'pass', 'otp', 'sid', 'sig', 'pin', 'mfa', 'totp']);
 const NOT_SENSITIVE = new Set(['author', 'authors']);
 
 // 不收单独的 `session`：内核自己的字段就叫 session / sessions。
 export function isSensitiveKey(key: string): boolean {
   const k = key.toLowerCase();
   if (NOT_SENSITIVE.has(k)) return false;
-  return SENSITIVE_EXACT.has(k) || SENSITIVE_PARTS.some((p) => k.includes(p));
+  if (SENSITIVE_EXACT.has(k) || SENSITIVE_PARTS.some((p) => k.includes(p))) return true;
+  if (!/[^A-Za-z0-9]|[a-z0-9][A-Z]/.test(key)) return false;           // 只有一段：上面已经判完
+  return key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).some((seg) => SENSITIVE_EXACT.has(seg.toLowerCase()));
 }
 
 function safeDecode(s: string): string {
@@ -68,15 +74,18 @@ const SELECTOR_PARAM_NAMES = [SELECTOR_PARAM_NAME_WIDE_PLAIN, SELECTOR_PARAM_NAM
 const ATTR_FOLLOW = /[\s[\]:.#>+~,)/|]/;
 const ATTR_OPS = new Set(['~', '|', '^', '$', '*', '!']);   // `!=` 是 XPath 的
 const USERINFO = /:\/\/[^/\s:@?#]*(?::[^/\s?#]*)?@/g;
-// 自由文本里 JSON 形态的 `"名字" : "`，以及套了一层转义的 `\"名字\" : \"`。值的结尾由 redactJsonPairsInText 逐字符找。
-const JSON_PAIR_NAME = /"([^"\\\r\n]{1,100})"\s*:\s*"/g;
-const JSON_PAIR_NAME_ESC = /\\"([^"\\\r\n]{1,100})\\"\s*:\s*\\"/g;
+// 自由文本里 JSON 形态的 `"名字" :`，以及套了 n 层转义的 `\"名字\" :`（n 个反斜杠加引号，n 最多 15；后顾保证从反斜杠串的开头起匹配，
+// 不会每个反斜杠都当起点）。值的形态（字符串、对象、数组、数字）和结尾由 redactJsonPairsInText 逐字符找。
+const JSON_PAIR_NAME = /"([^"\\\r\n]{1,100})"\s*:\s*/g;
+const JSON_PAIR_NAME_ESC = /(?<!\\)(\\{1,15})"([^"\\\r\n]{1,100})\1"\s*:\s*/g;
 // 行首的 `头名: 值`。头名是敏感键（cookie、authorization、x-api-key……）就换值。
 // 行中间的 `名字: 值`（名字后可带一个引号，接住 `"password": 123`、`'token': '…'`）。名字前不能是名字字符，名字最长 64，不回溯。
 const COLON_PAIR_NAME = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{1,64})["']?[ \t]*:([ \t]*)/g;
 const COLON_VALUE_END = /[\s,;})\]"'<>]/;
 // 参数值外面的实体引号、转义引号：只换两者之间的内容。
-const URL_NAME_DELIM = /[?&#\s;,({\[]/;               // URL_PARAM_NAME 里名字前的分隔符
+const URL_NAME_DELIM = /[?&#\s;,({\[]/;
+const ADDRESS_END = /[\s"'<>]/;                            // OAuth `code` 所在地址的边界
+const STATE_PARAM = /(?:^|[?&#;])state=/i;               // URL_PARAM_NAME 里名字前的分隔符
 const ENTITY_QUOTES = ['&quot;', '&#34;', '&#x22;', '&#X22;', '&apos;', '&#39;', '&#x27;', '&#X27;', '\\"', "\\'"];
 const HEADER_LINE = /^([ \t]*)([A-Za-z0-9_-]{1,64}):[ \t]*([^\r\n]*)$/gm;
 const COOKIE_PAIR = /^[^\s=;]+=[^;]*$/;
@@ -137,6 +146,22 @@ function redactParamsInText(s: string, selectorRe?: RegExp, decode = false): str
     out += REDACTED;
     copied = to;
   };
+  // OAuth 回调的 `code`：同一个地址（两侧到空白、引号、尖括号为止）里另有 `state=` 参数才算敏感。地址的范围和结论记下来，同一个地址里的
+  // 其他 `code=` 不重扫。
+  let addrFrom = 0;
+  let addrTo = -1;
+  let addrHasState = false;
+  const oauthCode = (name: string, at: number): boolean => {
+    if (name.toLowerCase() !== 'code') return false;
+    if (at < addrFrom || at >= addrTo) {
+      addrFrom = at;
+      while (addrFrom > 0 && !ADDRESS_END.test(s[addrFrom - 1]!)) addrFrom--;
+      addrTo = at;
+      while (addrTo < s.length && !ADDRESS_END.test(s[addrTo]!)) addrTo++;
+      addrHasState = STATE_PARAM.test(s.slice(addrFrom, addrTo));
+    }
+    return addrHasState;
+  };
   let checkedEnd = -1;                                     // 上一个整段做过解码检查的值的结尾
   // 从 at 起到第一个 PARAM_VALUE_END 字符（不含）：上次找到的结尾记下来，起点不超过它的，结尾也是它（中间没有这类字符），不重扫。
   // 回扫（解码命中后、引号尾巴之后）时起点只会落在已扫过的范围里，所以总量线性。
@@ -149,7 +174,7 @@ function redactParamsInText(s: string, selectorRe?: RegExp, decode = false): str
   };
   for (let m = re.exec(s); m !== null; m = re.exec(s)) {
     // lastIndex 停在 `=` 后；m[1] 是名字前的分隔符，不属于值（选择器模式下在后顾里）。选择器模式下名字另按 selectorNameSensitive 判（`/cb/pw=`、`data-pw=`）。
-    if (!isSensitiveKey(safeDecode(m[2]!)) && !(selector && selectorNameSensitive(m[2]!))) {
+    if (!isSensitiveKey(safeDecode(m[2]!)) && !(selector && selectorNameSensitive(m[2]!)) && !(!selector && oauthCode(m[2]!, m.index + m[1]!.length))) {
       if (!decode) continue;
       const vStart = m.index + m[0].length;
       const vEnd = valueEnd(vStart);
@@ -397,34 +422,79 @@ function redactSelectorAttrs(s: string, comments: boolean): string {
   return out + s.slice(copied);
 }
 
-// 自由文本里 JSON 形态的 `"名字":"值"`，名字是敏感键的，值换掉。逐字符找值的结尾，不交给正则回溯。
-// 找不到结尾（引号没闭合）时，从值开头一直换到串尾，不再往后找（失败关闭）。
-// 套了一层转义的形态（`\"名字\":\"值\"`）里，结束引号前恰好一个反斜杠；值里自带的引号是三个，不算结尾。
+// 自由文本里 JSON 形态的 `"名字":值`，名字是敏感键的，值换掉。逐字符找值的结尾，不交给正则回溯。
+// 值是字符串：只换引号之间的内容；找不到结尾（引号没闭合）时，从值开头一直换到串尾，不再往后找（失败关闭）。
+// 值是对象或数组：按括号配对（跳过字符串里的括号）整段换成 `"[REDACTED]"`，配不上就换到串尾；已经是 [REDACTED] 的不动（幂等）。
+// 套了 n 层转义的形态（escaped 为真，`\"名字\":\"值\"`，n 个反斜杠加引号当作引号）里，结束引号前恰好 n 个反斜杠；值里自带的引号反斜杠更多，不算结尾。
+// 转义形态下的数字、true、null 也换（平文本形态的交给行中 `名字: 值` 规则）。
 function redactJsonPairsInText(s: string, nameRe: RegExp, escaped: boolean): string {
   const re = new RegExp(nameRe.source, 'g');
   let out = '';
   let copied = 0;
   for (let m = re.exec(s); m !== null; m = re.exec(s)) {
-    if (!isSensitiveKey(m[1]!)) continue;
-    const start = m.index + m[0].length;
-    let close = -1;                                   // 值的结尾（不含）；-1 表示没找到
-    for (let i = start; i < s.length; i++) {
-      const c = s[i];
-      if (!escaped) {
-        if (c === '\\') i++;
-        else if (c === '"') { close = i; break; }
-      } else if (c === '"') {
-        let run = 0;
-        while (i - 1 - run >= start && s[i - 1 - run] === '\\') run++;
-        if (run === 1) { close = i - 1; break; }
-      }
+    const n = escaped ? m[1]!.length : 0;
+    const quote = `${'\\'.repeat(n)}"`;
+    const v = m.index + m[0].length;                  // 值的起点
+    if (!isSensitiveKey(escaped ? m[2]! : m[1]!)) {
+      if (s.startsWith(quote, v)) re.lastIndex = v + quote.length;     // 从值的开头引号之后接着找，值本身不当名字
+      continue;
     }
-    out += s.slice(copied, start) + REDACTED;
-    if (close < 0) return out;
-    copied = close;
-    re.lastIndex = close + (escaped ? 2 : 1);
+    if (s.startsWith(quote, v)) {
+      const start = v + quote.length;
+      let close = -1;                                 // 值的结尾（不含）；-1 表示没找到
+      for (let i = start; i < s.length; i++) {
+        const c = s[i];
+        if (!escaped) {
+          if (c === '\\') i++;
+          else if (c === '"') { close = i; break; }
+        } else if (c === '"') {
+          let run = 0;
+          while (i - 1 - run >= start && s[i - 1 - run] === '\\') run++;
+          if (run === n) { close = i - n; break; }
+        }
+      }
+      out += s.slice(copied, start) + REDACTED;
+      if (close < 0) return out;
+      copied = close;
+      re.lastIndex = close + quote.length;
+    } else if (s[v] === '{' || s[v] === '[') {
+      if (s.startsWith(REDACTED, v)) {
+        re.lastIndex = v + REDACTED.length;
+        continue;
+      }
+      const end = containerEnd(s, v, n);
+      out += `${s.slice(copied, v)}${quote}${REDACTED}${quote}`;
+      copied = end;
+      re.lastIndex = end;
+    } else if (escaped) {
+      let end = v;
+      while (end < s.length && !/[\s,}\]"\\]/.test(s[end]!)) end++;
+      if (end === v || s.startsWith(REDACTED, v)) continue;
+      out += `${s.slice(copied, v)}${quote}${REDACTED}${quote}`;
+      copied = end;
+      re.lastIndex = end;
+    }
   }
   return out + s.slice(copied);
+}
+
+// 从 s[v]（`{` 或 `[`）起到配对的结尾（不含）；跳过字符串里的括号。字符串的引号：普通形态（n 为 0）是前面反斜杠个数为偶数的 `"`，
+// 套了 n 层转义时是前面恰好 n 个反斜杠的 `"`（更多的是值里自带的）。配不上就到串尾（失败关闭）。
+function containerEnd(s: string, v: number, n: number): number {
+  let depth = 0;
+  let inString = false;
+  for (let i = v; i < s.length; i++) {
+    const c = s[i];
+    if (c === '"') {
+      let run = 0;
+      while (i - 1 - run >= v && s[i - 1 - run] === '\\') run++;
+      if (n === 0 ? run % 2 === 0 : run === n) inString = !inString;
+    } else if (!inString) {
+      if (c === '{' || c === '[') depth++;
+      else if ((c === '}' || c === ']') && --depth === 0) return i + 1;
+    }
+  }
+  return s.length;
 }
 
 // 值以引号开头（普通引号，或 ENTITY_QUOTES 里的实体、转义引号）：返回引号内容的起点、结束引号的位置（没闭合是 -1）和它的长度。
@@ -521,6 +591,132 @@ function redactHeaderLines(s: string): string {
   });
 }
 
+const PEM_BEGIN = /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----/g;
+const PEM_END = /-----END [A-Z ]{0,40}PRIVATE KEY-----/y;
+
+// PEM 私钥块（`-----BEGIN … PRIVATE KEY-----` 到对应的 END，找不到 END 就到串尾）整段换掉，含首尾行。证书、公钥不动。
+function redactPemBlocks(s: string): string {
+  if (!s.includes('-----BEGIN ')) return s;
+  const re = new RegExp(PEM_BEGIN.source, 'g');
+  let out = '';
+  let copied = 0;
+  for (let m = re.exec(s); m !== null; m = re.exec(s)) {
+    let end = s.length;
+    for (let k = s.indexOf('-----END ', m.index + m[0].length); k >= 0; k = s.indexOf('-----END ', k + 1)) {
+      PEM_END.lastIndex = k;
+      const e = PEM_END.exec(s);
+      if (e !== null) {
+        end = k + e[0].length;
+        break;
+      }
+    }
+    out += s.slice(copied, m.index) + REDACTED;
+    copied = end;
+    re.lastIndex = end;
+  }
+  return out + s.slice(copied);
+}
+
+// HTML 标签：`name` 属性是敏感名（`name="api_key"`）的，同一标签里的 `value` 属性的值换掉，两个属性谁在前都行；单双引号、不加引号都认，
+// 属性名不分大小写。逐个标签线性扫描：引号里的 `>` 不结束标签；标签没闭合就到串尾，后面不再找（每个字符只扫一次）。
+function redactHtmlValueAttrs(s: string): string {
+  let out = '';
+  let copied = 0;
+  let i = s.indexOf('<');
+  while (i >= 0) {
+    if (!/[A-Za-z]/.test(s[i + 1] ?? '')) {
+      i = s.indexOf('<', i + 1);
+      continue;
+    }
+    let j = i + 1;
+    while (j < s.length && !/[\s/>]/.test(s[j]!)) j++;                 // 标签名
+    let sensitive = false;
+    const values: Array<[number, number]> = [];
+    for (;;) {
+      while (j < s.length && (/\s/.test(s[j]!) || s[j] === '/')) j++;
+      if (j >= s.length || s[j] === '>') break;
+      const nameFrom = j;
+      while (j < s.length && !/[\s=/>"']/.test(s[j]!)) j++;
+      if (j === nameFrom) {                                           // 多出来的引号或 `=`
+        j++;
+        continue;
+      }
+      const attr = s.slice(nameFrom, j).toLowerCase();
+      let k = j;
+      while (k < s.length && /\s/.test(s[k]!)) k++;
+      if (s[k] !== '=') continue;                                     // 没有值的属性
+      k++;
+      while (k < s.length && /\s/.test(s[k]!)) k++;
+      const q = s[k];
+      let from = k;
+      let to: number;
+      if (q === '"' || q === "'") {
+        from = k + 1;
+        const close = s.indexOf(q, from);
+        to = close < 0 ? s.length : close;
+        j = close < 0 ? s.length : close + 1;
+      } else {
+        to = k;
+        while (to < s.length && !/[\s>]/.test(s[to]!)) to++;
+        j = to;
+      }
+      if (attr === 'name' && isSensitiveKey(s.slice(from, to))) sensitive = true;
+      else if (attr === 'value') values.push([from, to]);
+    }
+    if (sensitive) {
+      for (const [from, to] of values) {
+        if (to <= from) continue;
+        out += s.slice(copied, from) + REDACTED;
+        copied = to;
+      }
+    }
+    i = s.indexOf('<', j);
+  }
+  return out + s.slice(copied);
+}
+
+// XML 元素：名字（去掉命名空间前缀）是敏感键的，元素的文本换到配对的结束标签；没有结束标签就换到串尾。自闭合的、空的不动。
+// 线性扫描：注释、CDATA、声明、结束标签整段跳过，每个开始标签只读一遍，敏感元素的内容整段跳过。
+function redactXmlElements(s: string): string {
+  let out = '';
+  let copied = 0;
+  let i = s.indexOf('<');
+  while (i >= 0 && i + 1 < s.length) {
+    const c = s[i + 1]!;
+    if (c === '!' || c === '?' || c === '/') {
+      const stop = s.startsWith('<!--', i) ? '-->' : s.startsWith('<![CDATA[', i) ? ']]>' : '>';
+      const e = s.indexOf(stop, i + 2);
+      if (e < 0) break;
+      i = s.indexOf('<', e + stop.length);
+      continue;
+    }
+    let j = i + 1;
+    while (j < s.length && !/[\s/>]/.test(s[j]!)) j++;
+    const name = s.slice(i + 1, j);
+    let quote = '';
+    while (j < s.length && (quote !== '' || s[j] !== '>')) {           // 开始标签的结尾：引号里的 `>` 不算
+      if (quote === '' && (s[j] === '"' || s[j] === "'")) quote = s[j]!;
+      else if (s[j] === quote) quote = '';
+      j++;
+    }
+    if (j >= s.length) break;
+    if (name === '' || s[j - 1] === '/' || !isSensitiveKey(name.slice(name.lastIndexOf(':') + 1))) {
+      i = s.indexOf('<', j + 1);
+      continue;
+    }
+    const from = j + 1;
+    let close = s.indexOf(`</${name}`, from);
+    while (close >= 0 && !/[\s>]/.test(s[close + name.length + 2] ?? '>')) close = s.indexOf(`</${name}`, close + 1);
+    const to = close < 0 ? s.length : close;
+    if (to > from) {
+      out += s.slice(copied, from) + REDACTED;
+      copied = to;
+    }
+    i = s.indexOf('<', to);
+  }
+  return out + s.slice(copied);
+}
+
 export function redactText(s: string): string {
   return redactTextWith(s, false);
 }
@@ -540,7 +736,7 @@ export function redactSelector(s: string): string {
 }
 
 function redactTextWith(s: string, selector: boolean, decode = true): string {
-  let out = s.replace(JWT, REDACTED);
+  let out = redactPemBlocks(s).replace(JWT, REDACTED);
   out = out.replace(AUTH_SCHEME, (_m, scheme: string, gap: string) => `${scheme}${gap}${REDACTED}`);
   out = out.replace(USERINFO, `://${REDACTED}@`);     // 先于邮箱：`://用户名:密码@主机` 要整段换掉
   out = out.replace(EMAIL, REDACTED);
@@ -548,6 +744,7 @@ function redactTextWith(s: string, selector: boolean, decode = true): string {
   out = out.replace(B64URL, (m) => (isMixedCase(m) ? REDACTED : m));
   if (selector) out = redactSelectorAttrs(redactSelectorAttrs(out, false), true);
   out = selector ? SELECTOR_PARAM_NAMES.reduce((acc, re) => redactParamsInText(acc, re), out) : redactParamsInText(out, undefined, decode);
+  if (!selector) out = redactHtmlValueAttrs(out);
   out = redactJsonPairsInText(out, JSON_PAIR_NAME, false);
   out = redactJsonPairsInText(out, JSON_PAIR_NAME_ESC, true);
   out = redactHeaderLines(out);
@@ -558,13 +755,17 @@ function redactTextWith(s: string, selector: boolean, decode = true): string {
 // `a=1&b=2` 形式：名字是敏感键的，值换掉；名字不敏感时，值本身或解码后（最多三层，见 decodedRevealsSecret）过 redactText 有变化、
 // 或按 `=` 切开后有一段是 token 形态（`a=b=<token>`），就整个值换掉（接住 URL 编码的 JSON 里的邮箱）。这里的值是 `&` 之间的全部、
 // 名字可以是任意字符，和自由文本的参数规则（值到 `&#`、空白、引号、尖括号为止）不等价，所以两边都查。名字照旧保留，解码后的内容不会写回去。
+// OAuth 回调的 `code`：同一串里另有 `state` 参数时才当敏感名。
 function redactParams(s: string): string {
-  return s.split('&').map((part) => {
+  const parts = s.split('&');
+  const hasState = parts.some((part) => part.indexOf('=') > 0 && safeDecode(part.slice(0, part.indexOf('='))).toLowerCase() === 'state');
+  return parts.map((part) => {
     const eq = part.indexOf('=');
     if (eq <= 0 || eq === part.length - 1) return part;
     const name = part.slice(0, eq);
     const value = part.slice(eq + 1);
-    if (isSensitiveKey(safeDecode(name))) return `${name}=${REDACTED}`;
+    const decodedName = safeDecode(name);
+    if (isSensitiveKey(decodedName) || (hasState && decodedName.toLowerCase() === 'code')) return `${name}=${REDACTED}`;
     const hit = value.split(/=+/).some(tokenValue) || redactTextWith(value, false, false) !== value || decodedRevealsSecret(value);
     return hit ? `${name}=${REDACTED}` : part;
   }).join('&');
@@ -599,17 +800,33 @@ function mimeOf(contentType: string | null): string {
   return (contentType ?? '').split(';')[0]!.trim().toLowerCase();
 }
 
-function parseJsonContainer(body: string): { ok: true; value: unknown } | { ok: false } {
-  try {
-    const value: unknown = JSON.parse(body);
-    return typeof value === 'object' && value !== null ? { ok: true, value } : { ok: false };
-  } catch {
-    return { ok: false };
+// 逐层 JSON.parse：结果是对象或数组就返回；是字符串（JSON 文本又被序列化了一次）就接着解，最多解 maxLayers 次；其他情况（解析失败、
+// 数字、布尔、null、解完仍是字符串）返回 undefined。
+export function parseJsonLayers(s: string, maxLayers = 3): unknown | undefined {
+  let cur = s;
+  for (let n = 0; n < maxLayers; n++) {
+    let v: unknown;
+    try {
+      v = JSON.parse(cur);
+    } catch {
+      return undefined;
+    }
+    if (typeof v === 'object' && v !== null) return v;
+    if (typeof v !== 'string') return undefined;
+    cur = v;
   }
+  return undefined;
 }
 
 function looksLikeForm(body: string): boolean {
   return body !== '' && !/\s/.test(body) && body.split('&').every((p) => p.indexOf('=') > 0);
+}
+
+// 缺 Content-Type、或类型不是 multipart 的 multipart 正文：首行是 `--边界`（无空白）、且正文里有 `Content-Disposition:` 头。
+function looksLikeMultipart(body: string): boolean {
+  const nl = body.indexOf('\n');
+  const first = (nl < 0 ? body : body.slice(0, nl)).trim();
+  return first.length > 2 && first.startsWith('--') && !/\s/.test(first) && body.toLowerCase().includes('content-disposition:');
 }
 
 // 逐行找 `Content-Disposition:`，按 `;` 拆参数取 `name=`。不用跨行正则，免得构造的正文让匹配变成平方级。
@@ -628,21 +845,25 @@ function multipartSummary(body: string): string {
   return `[multipart: ${names.join(', ')}]`;
 }
 
-// JSON、表单按键脱敏；multipart 只留字段名；其他当文本。内容类型不是 JSON / 表单时，长得像的也照它们处理。
+// JSON、表单按键脱敏；multipart 只留字段名；XML 按元素名脱敏；其他当文本。内容类型不是 JSON / 表单时，长得像的也照它们处理。
+// JSON 正文先逐层解开（正文本身可能是又被序列化过一次的 JSON 文本，见 parseJsonLayers）。
 export function redactBody(body: string | null, contentType: string | null, max = 2000): string | null {
   if (body === null) return null;
   const mime = mimeOf(contentType);
   const isJsonType = mime === 'application/json' || mime.endsWith('+json');
   const isFormType = mime === 'application/x-www-form-urlencoded';
+  const isXmlType = mime === 'application/xml' || mime === 'text/xml' || mime.endsWith('+xml');
   let out: string;
-  if (mime === 'multipart/form-data') {
+  if (mime.startsWith('multipart/') || looksLikeMultipart(body)) {
     out = multipartSummary(body);
   } else {
     const trimmed = body.trimStart();
-    const json = isJsonType || (!isFormType && (trimmed.startsWith('{') || trimmed.startsWith('[')))
-      ? parseJsonContainer(body) : { ok: false as const };
-    if (json.ok) out = jsonRedacted(json.value);
-    else if (isFormType || (!isJsonType && looksLikeForm(body))) out = redactText(redactParams(body));
+    const first = trimmed[0];
+    const parsed = isJsonType || (!isFormType && !isXmlType && (first === '{' || first === '[' || first === '"')) ? parseJsonLayers(body) : undefined;
+    if (parsed !== undefined) out = jsonRedacted(parsed);
+    else if (isFormType) out = redactText(redactParams(body));
+    else if (isXmlType || (!isJsonType && first === '<')) out = redactText(redactXmlElements(body));
+    else if (!isJsonType && looksLikeForm(body)) out = redactText(redactParams(body));
     else out = redactText(body);
   }
   return truncate(out, max);
@@ -665,14 +886,33 @@ function setOwn(o: Record<string, unknown>, k: string, v: unknown): void {
 // 嵌套超过这么多层的对象或数组整个换成 REDACTED：页面可以给出很深的 JSON，不能让递归爆栈。
 const MAX_DEPTH = 64;
 
+// 「名字放在值里」的形态：同一个对象里 name、key、field、header 之一是字符串、且是敏感键名，同对象的 `value` 就是它的值。
+const PAIR_NAME_KEYS = new Set(['name', 'key', 'field', 'header']);
+
+function namesSensitiveKey(entries: Array<[string, unknown]>, extra: ReadonlySet<string>): boolean {
+  return entries.some(([k, val]) => typeof val === 'string' && PAIR_NAME_KEYS.has(k.toLowerCase()) && (isSensitiveKey(val) || extra.has(val.toLowerCase())));
+}
+
+// 字符串叶子本身是 JSON 文本（localStorage 里的持久化状态、嵌套序列化的载荷）：逐层解开按键脱敏；解开后没有任何变化就保留原文，不重排。
+function leafJson(v: string, extra: ReadonlySet<string>, skip: ReadonlySet<string>, sel: ReadonlySet<string>, depth: number): string {
+  const first = v.trimStart()[0];
+  if ((first !== '{' && first !== '[' && first !== '"') || depth + 1 >= MAX_DEPTH) return v;
+  const parsed = parseJsonLayers(v);
+  if (parsed === undefined) return v;
+  const walked = JSON.stringify(walk(parsed, extra, skip, sel, false, depth + 1));
+  return walked === JSON.stringify(parsed) ? v : walked;
+}
+
 function walk(v: unknown, extra: ReadonlySet<string>, skip: ReadonlySet<string>, sel: ReadonlySet<string>, inSel: boolean, depth: number): unknown {
-  if (typeof v === 'string') return tokenShaped(v) ? REDACTED : inSel ? redactSelector(v) : redactText(v);
+  if (typeof v === 'string') return tokenShaped(v) ? REDACTED : inSel ? redactSelector(v) : redactText(leafJson(v, extra, skip, sel, depth));
   if (typeof v !== 'object' || v === null) return v;
   if (depth >= MAX_DEPTH) return REDACTED;
   if (Array.isArray(v)) return v.map((x: unknown) => walk(x, extra, skip, sel, inSel, depth + 1));
   const out: Record<string, unknown> = {};
-  for (const [k, val] of Object.entries(v)) {
-    if (isSensitiveKey(k) || extra.has(k.toLowerCase())) setOwn(out, k, REDACTED);
+  const entries = Object.entries(v);
+  const pairSensitive = namesSensitiveKey(entries, extra);
+  for (const [k, val] of entries) {
+    if (isSensitiveKey(k) || extra.has(k.toLowerCase()) || (pairSensitive && k.toLowerCase() === 'value')) setOwn(out, k, REDACTED);
     else if (skip.has(k) && typeof val === 'string') setOwn(out, k, val);
     else setOwn(out, k, walk(val, extra, skip, sel, sel.has(k), depth + 1));
   }

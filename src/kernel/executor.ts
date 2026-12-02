@@ -90,6 +90,8 @@ function targetOf(op: Op): Target | undefined {
 }
 
 // eval 的返回值：先成一个 JSON 字符串，按 JSON 脱敏（敏感键的值换掉），再整体过一遍文本脱敏（键名里的 token）。
+// 返回值本身是字符串时，按字符串的内容脱敏（内容可能是 JSON 文本、标记、多行文字：逐层解开 JSON，别的当文本，换行和引号不是转义形态），
+// 再整体成一个 JSON 字符串。
 // 这里不截断：回应和记录各自截到自己的上限，两处都是「整体脱敏之后再截」。
 function evalRedacted(v: unknown): string {
   let json: string | undefined;
@@ -99,7 +101,11 @@ function evalRedacted(v: unknown): string {
     return '[unserializable]';
   }
   const text = json ?? 'undefined';
-  return safely(() => redactText(redactBody(text, 'application/json', Number.POSITIVE_INFINITY) ?? REDACTED));
+  return safely(() => {
+    const body = typeof v === 'string' ? JSON.stringify(redactBody(v, null, Number.POSITIVE_INFINITY) ?? REDACTED)
+      : redactBody(text, 'application/json', Number.POSITIVE_INFINITY) ?? REDACTED;
+    return redactText(body);
+  });
 }
 
 // 源码只记哈希：'sha256:' + 十六进制前 16 位（不加盐，见 docs/reference.md 的 Threat model）。16 位够短，不会被 HEX 规则（32 位以上）吃掉。

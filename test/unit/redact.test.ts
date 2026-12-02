@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { REDACTED, isSensitiveKey, redactBody, redactDeep, redactSelector, redactText, redactUrl } from '../../src/shared/redact.ts';
+import { REDACTED, isSensitiveKey, parseJsonLayers, redactBody, redactDeep, redactSelector, redactText, redactUrl } from '../../src/shared/redact.ts';
 
 // token 形态的串都在运行时拼，不写成字面量。
 const jwt = 'eyJ' + 'a'.repeat(21) + '.' + 'b'.repeat(24) + '.' + 'c'.repeat(24);
@@ -112,7 +112,7 @@ test('redactText: `name: value` mid-line, quoted names, numbers, entity quotes a
     assert.equal(redactText(out), out, `idempotent: ${s}`);
   }
   assert.equal(redactText('login failed, password: hunter, retry'), `login failed, password: ${REDACTED}, retry`);
-  assert.equal(redactText(`{"pin": 1, "token": 98765}`), `{"pin": 1, "token": ${REDACTED}}`);
+  assert.equal(redactText(`{"qty": 1, "token": 98765}`), `{"qty": 1, "token": ${REDACTED}}`);
   assert.equal(redactText(`token=&quot;${S}&quot; next`), `token=&quot;${REDACTED}&quot; next`);
   assert.equal(redactText('msg Authorization: Bearer abc'), `msg Authorization: Bearer ${REDACTED}`);
   // 不敏感的不动：时间、端口、普通的 `名字: 值`、没编码秘密的编码值。
@@ -619,6 +619,222 @@ test('redactSelector stays fast on adversarial input', () => {
   for (const s of inputs) {
     const start = performance.now();
     redactSelector(s);
+    const ms = performance.now() - start;
+    assert.ok(ms < 3000, `${JSON.stringify(s.slice(0, 20))}… took ${ms.toFixed(0)}ms`);
+  }
+});
+
+// ---- M4 PR0 / T1: name/value pairs, JSON inside strings, new key names, HTML, OAuth code, PEM, XML, multipart ----
+
+const pw = ['hun', 'ter2'].join('');
+const secret = ['fake', 'Key', '123'].join('');
+
+test('parseJsonLayers: peels string layers until an object or array, at most maxLayers parses', () => {
+  assert.deepEqual(parseJsonLayers('{"a":1}'), { a: 1 });
+  assert.deepEqual(parseJsonLayers(JSON.stringify(JSON.stringify({ a: 1 }))), { a: 1 });
+  assert.deepEqual(parseJsonLayers(JSON.stringify(JSON.stringify(JSON.stringify([1])))), [1]);
+  assert.equal(parseJsonLayers(JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify({ a: 1 }))))), undefined);      // 四次才到对象
+  assert.deepEqual(parseJsonLayers(JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify({ a: 1 })))), 4), { a: 1 });
+  for (const s of ['plain', '12', 'null', 'true', '"text"', '', '{"a":']) assert.equal(parseJsonLayers(s), undefined, s);
+});
+
+test('redactDeep: a sibling `value` is replaced when name, key, field or header names a sensitive key', () => {
+  assert.deepEqual(redactDeep([{ name: 'password', value: pw }]), [{ name: 'password', value: REDACTED }]);
+  assert.deepEqual(redactDeep([{ key: 'Authorization', value: secret }]), [{ key: 'Authorization', value: REDACTED }]);
+  assert.deepEqual(redactDeep({ field: 'otp_code', value: secret }), { field: 'otp_code', value: REDACTED });
+  assert.deepEqual(redactDeep({ headers: [{ name: 'X-Api-Key', value: secret }, { header: 'Cookie', value: 'a=b' }] }),
+    { headers: [{ name: 'X-Api-Key', value: REDACTED }, { header: 'Cookie', value: REDACTED }] });
+  assert.deepEqual(redactDeep({ variables: { input: { key: 'password', value: { a: [pw] } } } }),
+    { variables: { input: { key: 'password', value: REDACTED } } });
+  assert.deepEqual(redactDeep({ name: 'password', Value: pw }), { name: 'password', Value: REDACTED });
+});
+
+test('redactDeep: ordinary name/value pairs are left alone', () => {
+  for (const v of [[{ name: 'city', value: 'Paris' }], { key: 'color', value: 'red' }, { name: 'name', value: 'x' }, { field: 'pinned', value: 'yes' },
+    { name: 'pinterest', value: 'u' }, { name: 'password' }, { value: 'v', label: 'password' }, { name: 5, value: 'v' }])
+    assert.deepEqual(redactDeep(v), v);
+  assert.deepEqual(redactBody('[{"name":"city","value":"Paris"},{"name":"qty","value":"2"}]', 'application/json'),
+    '[{"name":"city","value":"Paris"},{"name":"qty","value":"2"}]');
+});
+
+test('redactBody: name/value pairs, array and object values under a sensitive key, truncated bodies', () => {
+  assert.ok(!redactBody(JSON.stringify([{ name: 'password', value: pw }]), 'application/json')!.includes(pw));
+  assert.ok(!redactBody(JSON.stringify({ headers: [{ name: 'X-Api-Key', value: pw }] }), 'application/json')!.includes(pw));
+  assert.ok(!redactBody(JSON.stringify({ password: [pw] }), 'application/json')!.includes(pw));
+  assert.ok(!redactText(JSON.stringify({ password: [pw] })).includes(pw));
+  assert.ok(!redactText(JSON.stringify({ credentials: { user: 'bob', secretNote: pw } })).includes(pw));
+  assert.ok(!redactBody('{"password":{"a":"' + pw, 'application/json')!.includes(pw));              // 截断：配不上就换到串尾
+  assert.ok(!redactBody('{"blob":"x","password":["a","' + pw, 'application/json')!.includes(pw));
+  // 括号配对跳过字符串里的括号和转义引号；配对结束后的内容保留
+  const t = redactText('{"password":["a]","b\\"]",{"x":[1]}],"keep":"fine"}');
+  assert.equal(t, '{"password":"[REDACTED]","keep":"fine"}');
+  assert.equal(redactText(t), t);                                                                    // 幂等
+  assert.equal(redactText('{"city":["Paris"],"keep":{"a":1}}'), '{"city":["Paris"],"keep":{"a":1}}');
+});
+
+test('redactText: JSON nested in strings, several layers deep', () => {
+  const at = ['fake', 'AT', 'x1'].join('');
+  const state = JSON.stringify({ 'persist:root': JSON.stringify({ user: JSON.stringify({ accessToken: at, pin: '9876' }) }) });
+  const out = redactText(state);
+  assert.ok(!out.includes(at) && !out.includes('9876'), out);
+  assert.equal(redactText(out), out);
+  // 转义形态的数组、对象、数字值
+  for (const inner of [{ password: [pw] }, { password: { a: pw } }, { password: 12345678 }, { pin: 4321 }]) {
+    const wrapped = JSON.stringify({ a: JSON.stringify({ b: JSON.stringify(inner) }) });
+    const o = redactText(wrapped);
+    assert.ok(!o.includes(pw) && !o.includes('12345678') && !o.includes('4321'), o);
+    assert.equal(redactText(o), o);
+  }
+  assert.ok(!redactText(JSON.stringify(JSON.stringify({ password: [pw] }))).includes(pw));
+  // 反例：不敏感的转义 JSON 不动
+  const plain = JSON.stringify({ a: JSON.stringify({ b: JSON.stringify({ city: 'Paris', pinned: 1 }) }) });
+  assert.equal(redactText(plain), plain);
+  // 值里自带的转义引号不算结尾
+  const o2 = redactText(JSON.stringify({ a: JSON.stringify({ password: 'x"y' + pw, keep: 'ok' }) }));
+  assert.ok(!o2.includes(pw) && o2.includes('keep'), o2);
+});
+
+test('redactDeep: a string leaf that is JSON text is judged by its keys', () => {
+  const leaf = JSON.stringify({ items: [{ name: 'password', value: pw }], n: 1 });
+  assert.ok(!JSON.stringify(redactDeep({ blob: leaf })).includes(pw));
+  const ok = JSON.stringify({ items: [{ name: 'city', value: 'Paris' }], n: 1 });
+  assert.deepEqual(redactDeep({ blob: ok }), { blob: ok });                                          // 没有敏感内容：原样，不重排
+  assert.deepEqual(redactDeep({ blob: '{ "n": 1 }' }), { blob: '{ "n": 1 }' });
+});
+
+test('isSensitiveKey: new credential names, split by non-alphanumerics and camel case', () => {
+  for (const k of ['passphrase', 'passcode', 'pin', 'otp', 'mfa_code', 'totp', 'private_key', 'privateKey', 'accessKey', 'access_key', 'client_key',
+    'PHPSESSID', 'connect.sid', 'laravel_session', 'sessid', 'SAMLResponse', 'otp_code', 'one_time_code', 'userPin', 'user-pin', 'PIN', 'loginOtp'])
+    assert.ok(isSensitiveKey(k), k);
+  for (const k of ['pinned', 'spinner', 'option', 'pinterest', 'name', 'value', 'code', 'state', 'compass', 'bypass', 'passed', 'optional',
+    'options', 'opt', 'pingUrl', 'mapping', 'Pinned', 'shipping', 'key', 'city'])
+    assert.ok(!isSensitiveKey(k), k);
+});
+
+test('new key names are replaced as JSON keys, form fields and URL parameters; look-alikes are not', () => {
+  const names = ['passphrase', 'passcode', 'pin', 'otp', 'mfa_code', 'totp', 'private_key', 'accessKey', 'PHPSESSID', 'connect.sid', 'SAMLResponse'];
+  for (const n of names) {
+    assert.deepEqual(redactDeep({ [n]: pw }), { [n]: REDACTED }, n);
+    assert.ok(!redactBody(JSON.stringify({ [n]: pw }), 'application/json')!.includes(pw), n);
+    assert.ok(!redactBody(`a=1&${n}=${pw}`, 'application/x-www-form-urlencoded')!.includes(pw), n);
+    assert.ok(!redactUrl(`https://app.example.com/p?${n}=${pw}&z=1`).includes(pw), n);
+    assert.ok(!redactText(`see /p?${n}=${pw}&z=1`).includes(pw), n);
+    assert.ok(!redactText(`{"${n}":"${pw}"}`).includes(pw), n);
+  }
+  for (const n of ['pinned', 'spinner', 'option', 'pinterest', 'name', 'value']) {
+    const v = ['plain', 'text'].join('-');
+    assert.deepEqual(redactDeep({ [n]: v }), { [n]: v }, n);
+    assert.equal(redactBody(`a=1&${n}=${v}`, 'application/x-www-form-urlencoded'), `a=1&${n}=${v}`, n);
+    assert.equal(redactUrl(`https://app.example.com/p?${n}=${v}&z=1`), `https://app.example.com/p?${n}=${v}&z=1`, n);
+    assert.equal(redactText(`{"${n}":"${v}"}`), `{"${n}":"${v}"}`, n);
+  }
+  assert.equal(redactUrl('https://www.pinterest.example.com/pin/12?pinned=1&option=a'), 'https://www.pinterest.example.com/pin/12?pinned=1&option=a');
+});
+
+test('HTML attributes: value of an input whose name is sensitive, either attribute order', () => {
+  assert.ok(!redactText(`<input name="api_key" value="${pw}">`).includes(pw));
+  assert.ok(!redactText(`<input value="${pw}" name="password">`).includes(pw));
+  assert.ok(!redactText(`<input type='text' NAME='x-api-key' Value='${pw}' />`).includes(pw));
+  assert.ok(!redactText(`<input name=pin value=${pw}>`).includes(pw));
+  assert.ok(!redactText(`<input name="password" value="a>${pw}">`).includes(pw));                   // 值里带 `>`
+  assert.ok(!redactText(`<form><input name="a" value="1"><input value="${pw}" name="otp"></form>`).includes(pw));
+  assert.ok(!redactText(`<input name="password" value="${pw}`).includes(pw));                       // 标签没闭合：到串尾
+  assert.equal(redactText(`<input name="password" value="${pw}" placeholder="p">`), `<input name="password" value="${REDACTED}" placeholder="p">`);
+  for (const h of ['<input name="city" value="Paris">', '<input value="Paris" name="city">', '<input name="pinned" value="x1">', '<input name="pinterest" value="u">',
+    '<input name="name" value="x">', '<input name="value" value="v">', '<input name="password" placeholder="Password">', '<input value="v">', 'a < b and c > d name="pin" value="v"'])
+    assert.equal(redactText(h), h);
+  // 第一个标签的敏感名不影响第二个标签
+  assert.equal(redactText('<input name="pin" value="1"><input name="city" value="Paris">'), `<input name="pin" value="${REDACTED}"><input name="city" value="Paris">`);
+});
+
+test('OAuth `code` is sensitive only next to a `state` parameter', () => {
+  const c = ['fake', 'code', '0123'].join('');
+  assert.ok(!redactUrl(`https://app.example.com/cb?code=${c}&state=xyz`).includes(c));
+  assert.ok(!redactUrl(`https://app.example.com/cb?state=xyz&code=${c}`).includes(c));
+  assert.ok(!redactUrl(`https://app.example.com/cb#code=${c}&state=xyz`).includes(c));
+  assert.ok(!redactText(`go to https://app.example.com/cb?code=${c}&state=xyz now`).includes(c));
+  assert.ok(!redactText(`/cb?state=xyz&code=${c}`).includes(c));
+  assert.ok(!redactBody(`code=${c}&state=xyz`, 'application/x-www-form-urlencoded')!.includes(c));
+  assert.equal(redactUrl(`https://app.example.com/cb?code=${c}&state=xyz`), `https://app.example.com/cb?code=${REDACTED}&state=xyz`);
+  for (const u of ['https://app.example.com/p?code=abc', 'https://app.example.com/p?code=abc&page=2', 'https://app.example.com/p?statecode=abc&code=1'])
+    assert.equal(redactUrl(u), u);
+  assert.equal(redactText('see /p?code=abc and /q?state=1'), 'see /p?code=abc and /q?state=1');       // 不在同一个地址里
+  assert.equal(redactBody('code=abc&page=2', 'application/x-www-form-urlencoded'), 'code=abc&page=2');
+  assert.ok(isSensitiveKey('code') === false);
+});
+
+test('PEM private key blocks are replaced whole; certificates are not', () => {
+  const body = ['MIIE', 'fake', 'fake', 'abc+/=='].join('');
+  const real = `-----BEGIN PRIVATE KEY-----\n${body}\n${body}\n-----END PRIVATE KEY-----`;
+  assert.ok(!redactText(real).includes(body));
+  assert.ok(!redactText(`note: ${real} tail`).includes(body));
+  assert.equal(redactText(`a ${real} tail`), `a ${REDACTED} tail`);
+  assert.ok(!redactBody(JSON.stringify({ blob: real }), 'application/json')!.includes(body));         // 键不敏感的 JSON 值
+  assert.ok(!redactBody(JSON.stringify({ blob: real }), 'application/json')!.includes('PRIVATE'));
+  assert.ok(!redactText(JSON.stringify({ blob: real })).includes(body));                              // 自由文本里（换行是 `\n` 两个字符）
+  for (const label of ['RSA PRIVATE KEY', 'EC PRIVATE KEY', 'ENCRYPTED PRIVATE KEY'])
+    assert.ok(!redactText(`-----BEGIN ${label}-----\n${body}\n-----END ${label}-----`).includes(body), label);
+  assert.ok(!redactText(`-----BEGIN PRIVATE KEY-----\n${body}`).includes(body));                      // 没有结尾：到串尾
+  const cert = `-----BEGIN CERTIFICATE-----\n${body.toLowerCase()}\n-----END CERTIFICATE-----`;
+  assert.equal(redactText(cert), cert);
+  assert.equal(redactText('-----BEGIN PUBLIC KEY-----\nabc\n-----END PUBLIC KEY-----'), '-----BEGIN PUBLIC KEY-----\nabc\n-----END PUBLIC KEY-----');
+});
+
+test('XML bodies: elements whose name is sensitive lose their text', () => {
+  for (const ct of ['application/xml', 'text/xml', 'application/soap+xml', 'application/xml; charset=utf-8', null]) {
+    const out = redactBody(`<Login><Password>${pw}</Password></Login>`, ct)!;
+    assert.ok(!out.includes(pw), String(ct));
+    assert.equal(out, `<Login><Password>${REDACTED}</Password></Login>`);
+  }
+  const soap = redactBody(`<soap:Envelope><soap:Body><Login><user>bob</user><ns1:ApiKey>${pw}</ns1:ApiKey><token a="1">${pw}</token><x:pin>${pw}</x:pin></Login></soap:Body></soap:Envelope>`, 'text/xml')!;
+  assert.ok(!soap.includes(pw) && soap.includes('<user>bob</user>'), soap);
+  assert.ok(!redactBody(`<a><Password>${pw}`, 'application/xml')!.includes(pw));                        // 没有结束标签：到串尾
+  assert.ok(!redactBody(`<a><credentials><x>${pw}</x></credentials><b>1</b></a>`, 'application/xml')!.includes(pw));
+  assert.ok(!redactBody(`<a><![CDATA[x]]><password><![CDATA[${pw}]]></password></a>`, 'application/xml')!.includes(pw));
+  const ok = '<order><city>Paris</city><pinned>1</pinned><option>a</option><author>x</author><password/></order>';
+  assert.equal(redactBody(ok, 'application/xml'), ok);
+  assert.equal(redactBody(`<a><Password>${REDACTED}</Password></a>`, 'text/xml'), `<a><Password>${REDACTED}</Password></a>`);
+});
+
+test('multipart bodies without the form-data type keep only the field names', () => {
+  const real = `--b\r\nContent-Disposition: form-data; name="password"\r\n\r\n${pw}\r\n--b\r\nContent-Disposition: form-data; name="city"\r\n\r\nParis\r\n--b--`;
+  assert.equal(redactBody(real, 'multipart/mixed; boundary=b'), '[multipart: password, city]');
+  assert.equal(redactBody(real, 'multipart/related; boundary=b'), '[multipart: password, city]');
+  assert.equal(redactBody(real, null), '[multipart: password, city]');
+  assert.equal(redactBody(real, 'application/octet-stream'), '[multipart: password, city]');
+  assert.equal(redactBody(real, 'multipart/form-data; boundary=b'), '[multipart: password, city]');
+  const lf = real.replaceAll('\r\n', '\n');
+  assert.ok(!redactBody(lf, null)!.includes(pw));
+  // 反例：不像 multipart 的正文照旧
+  assert.equal(redactBody('--- a list\n- Content-Disposition is a header', null), '--- a list\n- Content-Disposition is a header');
+  assert.equal(redactBody('--b\nplain text without the header', null), '--b\nplain text without the header');
+  assert.equal(redactBody('hello\n--b\nContent-Disposition: form-data; name="x"', null), 'hello\n--b\nContent-Disposition: form-data; name="x"');
+});
+
+test('the new redaction rules stay fast on adversarial input', () => {
+  const inputs = ['{"password":'.repeat(30000), '{"password":['.repeat(30000), '{"password":' + '['.repeat(1e5), '{"password":' + '"'.repeat(1e5),
+    '\\"password\\":\\"'.repeat(20000), '\\'.repeat(1e5) + '"password"', ('\\'.repeat(20) + '"a' + '\\'.repeat(20) + '":').repeat(5000),
+    '<input name="pin" value="'.repeat(20000), '<a '.repeat(50000), '<a b='.repeat(30000), '<a b="'.repeat(30000), '<'.repeat(1e5), '<input name=pin value='.repeat(20000),
+    '<password>'.repeat(30000), '<a><b>'.repeat(30000), '<password>x</password>'.repeat(20000), '<' + 'a'.repeat(1e5),
+    '-----BEGIN PRIVATE KEY-----'.repeat(20000), '-----END PRIVATE KEY-----'.repeat(20000), '-----BEGIN '.repeat(30000), '-----BEGIN ' + 'A'.repeat(1e5),
+    '?code=a'.repeat(30000), '?code=a&state=b'.repeat(20000), 'code=a&'.repeat(30000), '?state=a&code=a'.repeat(20000),
+    '--b\nContent-Disposition: x\n'.repeat(20000), '[{"name":"password","value":'.repeat(20000)];
+  for (const s of inputs) {
+    for (const f of [redactText, (x: string) => redactBody(x, 'application/xml'), (x: string) => redactBody(x, null), (x: string) => redactUrl(`https://app.example.com/?${x}`)]) {
+      const start = performance.now();
+      f(s);
+      const ms = performance.now() - start;
+      assert.ok(ms < 3000, `${JSON.stringify(s.slice(0, 20))}… took ${ms.toFixed(0)}ms`);
+    }
+  }
+});
+
+test('redactDeep on string leaves that look like nested JSON stays fast and never throws', () => {
+  const inputs = ['{"a":'.repeat(50000), '['.repeat(1e5), '{"password":' + '['.repeat(1e5), JSON.stringify({ a: 'x'.repeat(1e6) }),
+    '{"a":"'.repeat(30000), '"'.repeat(1e5), JSON.stringify(JSON.stringify(JSON.stringify('x'.repeat(1e5))))];
+  for (const s of inputs) {
+    const start = performance.now();
+    redactDeep({ blob: s });
     const ms = performance.now() - start;
     assert.ok(ms < 3000, `${JSON.stringify(s.slice(0, 20))}… took ${ms.toFixed(0)}ms`);
   }
