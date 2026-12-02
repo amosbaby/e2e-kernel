@@ -77,7 +77,7 @@ The kernel never types a password (`fill` refuses password-like fields), redacts
 
 ## Status and documents
 
-Status: M4 (kernel, CLI, read-only mode, approvals, domain groups and profiles, identity probe, foreground handed back, `deny` mode, `save-case` / `run`, an MCP shell, `start --headless`, another Chromium-based browser chosen by a person, `open --record`). Running Claude Code and Codex CLI through the MCP shell is still a manual acceptance step; see [MCP shell](docs/reference.md#mcp-shell) and [Not in this version](docs/reference.md#not-in-this-version).
+Status: M4, in progress (kernel, CLI, read-only mode, approvals, domain groups and profiles, identity probe, foreground handed back, `deny` mode, `save-case` / `run`, an MCP shell, `start --headless`, another Chromium-based browser chosen by a person, `open --record`). Running Claude Code and Codex CLI through the MCP shell is still a manual acceptance step; see [MCP shell](docs/reference.md#mcp-shell) and [Not in this version](docs/reference.md#not-in-this-version).
 
 | document | what it is |
 |---|---|

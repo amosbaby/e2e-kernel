@@ -77,7 +77,7 @@ claude mcp add e2k -- node <repo>/bin/e2k.js mcp               # 或让任何 MC
 
 ## 状态与文档
 
-状态：M4（内核、CLI、只读模式、人工批准、域名组和 profile、身份探针、开会话不抢前台、`deny` 模式、`save-case` / `run`、MCP 外壳、`start --headless`、人选的另一个 Chromium 内核浏览器、`open --record`）。让 Claude Code 和 Codex CLI 真实地通过 MCP 外壳各跑一遍还是人工验收的一步；见 [MCP shell](docs/reference.md#mcp-shell) 和 [Not in this version](docs/reference.md#not-in-this-version)。
+状态：M4，进行中（内核、CLI、只读模式、人工批准、域名组和 profile、身份探针、开会话不抢前台、`deny` 模式、`save-case` / `run`、MCP 外壳、`start --headless`、人选的另一个 Chromium 内核浏览器、`open --record`）。让 Claude Code 和 Codex CLI 真实地通过 MCP 外壳各跑一遍还是人工验收的一步；见 [MCP shell](docs/reference.md#mcp-shell) 和 [Not in this version](docs/reference.md#not-in-this-version)。
 
 | 文档 | 内容 |
 |---|---|
