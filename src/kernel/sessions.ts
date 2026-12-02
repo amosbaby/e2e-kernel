@@ -19,13 +19,13 @@ import { checkDialogText } from './approval.ts';
 import type { ApprovalState, Approvals, DialogRequest } from './approval.ts';
 import type { FocusKeeper } from './focus.ts';
 import type { ApprovalStore, Declaration, HostMode } from './approval-store.ts';
-import { declarationKey, normalizeDeclarations, sameDeclaration } from './declarations.ts';
+import { DECLARABLE_METHODS, declarationKey, normalizeDeclarations, sameDeclaration } from './declarations.ts';
 import type { ModeResolver } from './mode.ts';
 import { checkBrowserBinding, checkProfileKey, parseProfileArg, precheckBrowserBinding, prepareProfileDir, profileInfo, profileKey, recordBrowserBinding, recordLogin } from './profiles.ts';
 import type { ProfileRef } from './profiles.ts';
 import { Recorder, isWrite, toWriteRecord } from './recorder.ts';
 import type { WriteRecord } from './recorder.ts';
-import { DEFAULT_GROUP_NAME, normalizeHost } from './rules.ts';
+import { DEFAULT_GROUP_NAME, matchEndpoint, normalizeHost, parseEndpoint } from './rules.ts';
 import { blockDenied, blockFrozen, blockOtherGroup, deniedNavMessage, otherGroupMessage } from './write-policy.ts';
 import type { PolicyCtx, PolicyVerdict, WritePolicy } from './write-policy.ts';
 
@@ -115,6 +115,8 @@ interface Session {
   readonly crossNotices: Set<string>;
   readonly recordNotices: Set<string>;       // 还没在 step 的 notices 里提示过的录制提示（停录超时、导航被中止），提示一次就清掉
   readonly refused: Refused;                 // 每页上被拦下的跨组导航的地址（去掉 #），见 MAX_REFUSED
+  // R25：本会话被拦的写，按「方法 + 去掉查询串和片段的原始 origin+path」记（给 step --allow 的预检用）。只在内核内存里，原始地址不进任何输出；最多 MAX_BLOCKED_ADDRS 个键。
+  readonly blockedAddrs: Map<string, BlockedAddr>;
   frozen: Freeze | null;                     // 经重定向进了别的组的域名：整个会话冻结
   readonly page: Page;                       // 会话的主页面，操作只作用在它上面
   readonly pages: Map<string, Page | null>;  // 本会话的所有页（含弹窗）；只知道 id、还没拿到对象的记 null
@@ -159,6 +161,31 @@ const noGrant = (): DenyGrant => ({ host: null, mode: null, allow: [], borrowGro
 // scope：批准是在哪个组、哪个页面主机上给的（`组/主机`；主机名里不会有 `/`，也不会撞上 `constructor` 一类原型上的名字）。
 // seq：提出它的那次 step 的第一个操作的会话序号（报告和用例要把声明挂回那一批）。
 interface DeclaredEntry { readonly scope: string; readonly decl: Declaration; readonly approved: DeclarationRecord['approved']; readonly seq: number }
+
+interface BlockedAddr { readonly method: string; readonly url: string; count: number; allPersisted: boolean }
+const MAX_BLOCKED_ADDRS = 200;
+// 只带哈希的持久化查询没有文档可看，任何 --allow 声明都不覆盖它（declaredHit）：这句既是被拦提示的后半句，也是预检拒绝的话。
+const PERSISTED_BLOCKED_NOTE = '只带哈希的 GraphQL 查询：step --allow 对它无效；要放行得由人把哈希加进 rules.json 的 persistedQueries，或改用默认模式开新会话';
+
+// 这一批里被只读规则拦下的写，按「主机 × 原因」汇总成一句提示（前 3 项，次数降序，同次数按主机、原因的码点序）。
+// 不含不允许的域名和跨组导航拦的（它们各有自己的提示）。主机是记录里已脱敏的主机名，这里再过一遍脱敏；不带路径、方法和请求体。
+// 原因里有 persisted-query 就加一句固定的话：这类请求 step --allow 帮不上忙。没有这样的写返回 null。
+function blockedWritesNotice(writes: readonly WriteRecord[]): string | null {
+  const pairs = new Map<string, { host: string; reason: string; count: number }>();
+  for (const w of writes) {
+    if (w.decision !== 'blocked' || w.reason === 'denied' || w.reason === 'other-group') continue;
+    const reason = w.reason ?? 'unknown';
+    const key = JSON.stringify([w.host, reason]);
+    const have = pairs.get(key);
+    if (have === undefined) pairs.set(key, { host: w.host, reason, count: 1 });
+    else have.count++;
+  }
+  if (pairs.size === 0) return null;
+  const by = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  const top = [...pairs.values()].sort((a, b) => b.count - a.count || by(a.host, b.host) || by(a.reason, b.reason)).slice(0, 3);
+  const line = `被拦的写：${top.map((p) => `${safely(() => redactText(p.host))} ${p.reason} ×${p.count}`).join('；')}`;
+  return [...pairs.values()].some((p) => p.reason === 'persisted-query') ? `${line}。${PERSISTED_BLOCKED_NOTE}` : line;
+}
 
 // 放行声明的一道闸：error 为 null 才算过；commit 在所有闸都过了之后才做（记批准记录或记进会话）；remembered 是本来就记住了的条目。
 interface DeclGate { readonly error: E2kError | null; readonly commit: () => void; readonly remembered: Declaration[] }
@@ -702,6 +729,7 @@ export class SessionManager {
       const token = await this.safeCapture();
       focus = { token, pagesBefore: s.pagesOpened, loginOpenAtStart };
       const blockedBefore = s.recorder.blockedEvents();
+      const writesBefore = s.recorder.writes.length;
       const crossBefore = s.crossCount;
       const deniedBefore = s.recorder.deniedEvents();
       const results = await runOps(s.page, p.ops, { recorder: s.recorder, runDir: s.runDir, now: () => this.deps.now() },
@@ -722,6 +750,8 @@ export class SessionManager {
       s.lastWall = wall.blocked;
       const notices: string[] = [];
       if (writesBlocked - crossBlocked - deniedBlocked > 0) notices.push(`本批被拦 ${writesBlocked - crossBlocked - deniedBlocked} 条写（只读模式），详见报告`);
+      const blockedNotice = blockedWritesNotice(s.recorder.writes.slice(writesBefore));
+      if (blockedNotice !== null) notices.push(blockedNotice);
       notices.push(...s.crossNotices);   // 还没提示过的跨组导航（含两次 step 之间发生的），提示一次就清掉
       s.crossNotices.clear();
       notices.push(...s.recordNotices);
@@ -836,6 +866,8 @@ export class SessionManager {
     const pageDenied = this.deps.modes.resolve(host) === 'denied';
     const denyDecls = decls.filter((d) => pageDenied || this.targetsDenied(d));
     const plainDecls = decls.filter((d) => !denyDecls.includes(d));
+    // R25：本会话里这个地址上被拦的写全是只带哈希的持久化查询，声明帮不上忙：在弹框前拒绝。只管本来要弹框的条目（已批准、已生效的不动它：预检只能让请求更早失败）。
+    this.refuseUselessDeclarations(s, [...denyDecls.filter((d) => !this.denyCovered(s, host, d)), ...plainDecls.filter((d) => !this.deps.store.writesFor(`${s.group}/${host}`).some((h) => sameDeclaration(h, d)))]);
     // 已经注定过不了的（被拒过）先抛，不为它再给人弹另一个框：普通条目的被拒记录不用问就知道，deny 条目问出来是被拒、冷却或弹不出（不是还在等）的也一样。
     const plain = this.preparePlainDeclarations(s, plainDecls, host);
     if (plain.refused !== null) throw plain.refused;
@@ -919,10 +951,7 @@ export class SessionManager {
     const { approvals } = this.deps;
     const top = this.normalizedOrNull(host);
     if (top === null) return { ...none, error: new E2kError('usage', '页面所在的主机名不合法，不能放行写请求', '先让页面回到正常的地址') };
-    const covered = (d: Declaration): boolean =>
-      (s.grant.mode === 'writable' && top === s.grant.host && s.grant.allow.some((a) => sameDeclaration(a, d)))
-      || s.denyAllow.some((e) => this.normalizedOrNull(e.host) === top && sameDeclaration(e.decl, d));
-    const pending = decls.filter((d) => !covered(d));
+    const pending = decls.filter((d) => !this.denyCovered(s, top, d));
     if (pending.length === 0) return none;
     const key = `deny-writes:${sha256(JSON.stringify([s.id, s.name, top, pending.map(declarationKey)]))}`;
     s.denyWriteKeys.add(key);
@@ -943,6 +972,28 @@ export class SessionManager {
           approvals.forget(key);
           s.denyWriteKeys.delete(key);
         } };
+    }
+  }
+
+  // deny 条目已经在会话里了（不用再问）：open 时人批准的可写清单（页面在授权的主机上），或之前在同一个页面主机上批准过的。
+  private denyCovered(s: Session, pageHost: string, d: Declaration): boolean {
+    const top = this.normalizedOrNull(pageHost);
+    if (top === null) return false;
+    return (s.grant.mode === 'writable' && top === s.grant.host && s.grant.allow.some((a) => sameDeclaration(a, d)))
+      || s.denyAllow.some((e) => this.normalizedOrNull(e.host) === top && sameDeclaration(e.decl, d));
+  }
+
+  // R25：这条声明命中的被拦地址里有至少一个、且全是 persisted-query，就是无效声明（declaredHit 对只带哈希的查询一律不放）。没命中任何地址（还没被拦过）不拒。
+  private refuseUselessDeclarations(s: Session, decls: readonly Declaration[]): void {
+    for (const d of decls) {
+      let e;
+      try {
+        e = parseEndpoint({ method: d.method, url: d.url }, 'declaration', { methods: DECLARABLE_METHODS });
+      } catch {
+        continue;   // 规范化过的不会到这里；读不懂就交给后面的流程
+      }
+      const hits = [...s.blockedAddrs.values()].filter((b) => b.count >= 1 && matchEndpoint(e, b.method, b.url));
+      if (hits.length > 0 && hits.every((b) => b.allPersisted)) throw new E2kError('usage', PERSISTED_BLOCKED_NOTE);
     }
   }
 
@@ -1510,7 +1561,7 @@ export class SessionManager {
       const s: Session = {
         id: o.id, name: o.name, nameDir: o.nameDir, dirName: o.dirName, runDir: o.runDir, startedAt: o.startedAt, instance,
         start: { url: p.url, viewport: p.viewport ?? null, touch: p.touch === true, profile: o.profile, borrowed: o.borrowed },
-        group: o.group, crossCount: 0, refusedSteps: 0, deniedCount: 0, crossNotices: new Set(), recordNotices: new Set(), refused: new Map(), frozen: null, declared: [], grant: o.grant, denyAllow: [], denyWriteKeys: new Set(),
+        group: o.group, crossCount: 0, refusedSteps: 0, deniedCount: 0, crossNotices: new Set(), recordNotices: new Set(), refused: new Map(), blockedAddrs: new Map(), frozen: null, declared: [], grant: o.grant, denyAllow: [], denyWriteKeys: new Set(),
         page, pages: new Map([[page.id, page]]), recorder: new Recorder(),
         record: o.record === null ? null : { level: o.record, video: null, trace: null, warnings: [] }, traceClaimed: o.record === 'trace', recordStopping: null, recordStopFailed: false,
         forced: o.forced, topHost: o.host, pendingHosts: new Set(), lastWall: null,
@@ -2195,7 +2246,24 @@ export class SessionManager {
     const toDeny = req.isNavigation && req.topFrame && this.deps.modes.resolve(hostOf(req.url)) === 'denied' && !this.grantCovers(s, hostOf(req.url), { nav: true });
     const verdict = toDeny ? blockDenied(req) : blockFrozen(req, frozen.group, frozen.denied);
     s.recorder.addRequest(req, verdict, { mode: this.sessionMode(s, []), targetMode: this.deps.modes.resolve(hostOf(req.url)) }, this.deps.now());
+    this.noteBlockedAddr(s, req, verdict);
     return verdict.decision;
+  }
+
+  // R25：被拦的写进会话的地址表（方法 + 去掉查询串和片段的原始地址）。表满了不再加新键，已有的键照常更新。
+  private noteBlockedAddr(s: Session, req: RequestInfo, verdict: PolicyVerdict): void {
+    if (verdict.decision.action === 'continue' || !isWrite(req.method)) return;
+    const cut = [req.url.indexOf('#'), req.url.indexOf('?')].filter((i) => i >= 0);
+    const bare = cut.length === 0 ? req.url : req.url.slice(0, Math.min(...cut));
+    const method = req.method.toUpperCase();
+    const key = `${method} ${bare}`;
+    const have = s.blockedAddrs.get(key);
+    if (have === undefined) {
+      if (s.blockedAddrs.size < MAX_BLOCKED_ADDRS) s.blockedAddrs.set(key, { method, url: bare, count: 1, allPersisted: verdict.reason === 'persisted-query' });
+      return;
+    }
+    have.count++;
+    if (verdict.reason !== 'persisted-query') have.allPersisted = false;
   }
 
   // 会话页（主页面、弹窗）的请求。模式跟着页面走（设计 5.2）：有效模式 = 会话主页面的顶层主机和请求所在页的顶层主机取并，
@@ -2217,6 +2285,7 @@ export class SessionManager {
     if (req.isNavigation && req.topFrame && targetMode === 'denied' && !this.grantCovers(s, host, { nav: true })) {
       const verdict = blockDenied(req);
       s.recorder.addRequest(req, verdict, { mode: this.sessionMode(s, []), targetMode }, this.deps.now());
+      this.noteBlockedAddr(s, req, verdict);
       s.deniedCount++;
       s.crossNotices.add(deniedNavMessage(safely(() => redactText(host))));
       return verdict.decision;
@@ -2227,6 +2296,7 @@ export class SessionManager {
       const cross = this.crossGroup(req, s.group);
       if (cross !== null) {
         s.recorder.addRequest(req, cross.verdict, { mode: this.sessionMode(s, []), targetMode }, this.deps.now());
+        this.noteBlockedAddr(s, req, cross.verdict);
         s.crossCount++;
         s.crossNotices.add(cross.message);
         noteRefused(s.refused, req.pageId, req.url);   // 这一页会停在这张 403 页上：之后看到这一页在这个地址，不算被重定向带进去的
@@ -2252,6 +2322,7 @@ export class SessionManager {
     const mode = this.sessionMode(s, nav ? [] : targets, [topHost, ...popupFrom, ...(nav ? targets : [])]);
     const verdict: PolicyVerdict = this.deps.policy.decide(req, this.policyCtx(mode, s.group, host, true, this.declaredFor(s)));
     s.recorder.addRequest(req, verdict, { mode, targetMode }, this.deps.now());
+    this.noteBlockedAddr(s, req, verdict);
     if (req.isNavigation && req.topFrame) s.recorder.addHost(host, targetMode);
     // 判定之后才动主机。放行的顶层导航只记成待定（不确定它会不会提交）；主页面的其他请求带着的顶层地址是「已提交」的证据，
     // 主机据此确定下来（重定向落地也在这里跟上）。被拦的导航什么都不改。

@@ -1304,7 +1304,7 @@ test('a step reports the writes blocked while it ran (and only those), and the e
   await fake.emitRequest({ pageId, method: 'GET', url: 'http://example.com/c' });
   const res = await step;
   assert.equal(res.writesBlocked, 2); assert.equal(res.exit, 0);
-  assert.deepEqual(res.notices, ['本批被拦 2 条写（只读模式），详见报告']);
+  assert.deepEqual(res.notices, ['本批被拦 2 条写（只读模式），详见报告', '被拦的写：example.com method ×2']);
   const next = await sm.step({ session: r.session, ops: [{ op: 'snapshot' }] });
   assert.deepEqual([next.writesBlocked, next.notices], [0, []]);
   // 一条已放行的严格查询事后被发现重定向被拒：落进下一批。
@@ -5480,4 +5480,131 @@ test('refusedSteps: a step still waiting for the declaration box (21) is not cou
   assert.equal(res.refusedSteps, 0); assert.deepEqual(res.conflicts, []);
   const t = setup(); const o = await opened(t.sm, t.fake);
   assert.equal(readResult((await t.sm.close({ session: o.session })).runDir).refusedSteps, 0);
+});
+
+// ---- 被拦写的提示和无效声明预检（M4 任务 15：A2a、A2b） ----
+
+const PERSISTED_NOTE = '只带哈希的 GraphQL 查询：step --allow 对它无效；要放行得由人把哈希加进 rules.json 的 persistedQueries，或改用默认模式开新会话';
+const hashOnlyBody = (): string => JSON.stringify({ operationName: 'Q', extensions: { persistedQuery: { version: 1, sha256Hash: 'e'.repeat(64) } } });
+const blockedNoticeOf = (notices: readonly string[]): string | undefined => notices.find((n) => n.startsWith('被拦的写：'));
+// 一个 step 执行期间，只读页面发出一批写（提示只算这一批里拦下的）
+async function stepWhileBlocking(c: DeclCtx, session: string, pageId: string, list: [string, string | null, number][]) {
+  const step = c.sm.step({ session, ops: [{ op: 'wait', for: { ms: 150 } }] });
+  await sleep(40);
+  await blockWrites(c, pageId, list);
+  return step;
+}
+// 只读页面上发一批写；每个 [url, 体, 次数]
+async function blockWrites(c: DeclCtx, pageId: string, list: [string, string | null, number][]): Promise<void> {
+  for (const [url, body, n] of list) for (let i = 0; i < n; i++) assert.ok(isFulfill403(await dPost(c, pageId, url, body)));
+}
+
+test('blocked-write notice: a step names the top 3 host × reason pairs by count, and says --allow cannot help when a persisted query was blocked', async () => {
+  const c = setupDecl(fakeDialog(allowing));
+  const { session, pageId } = await openAt(c, 'notice');
+  const r = await stepWhileBlocking(c, session, pageId, [
+    ['http://example.com/a', '{"a":1}', 3],                       // example.com method ×3
+    ['http://api.example.com/graphql', gqlMutation('X'), 2],      // api.example.com graphql-mutation ×2
+    ['http://api.example.net/graphql', hashOnlyBody(), 1],        // api.example.net persisted-query ×1
+    ['http://api.example.org/x', '{"a":1}', 1],                   // 第 4 项：不列
+  ]);
+  assert.ok(r.notices.some((n) => n.startsWith('本批被拦 7 条写')));
+  assert.equal(blockedNoticeOf(r.notices), `被拦的写：example.com method ×3；api.example.com graphql-mutation ×2；api.example.net persisted-query ×1。${PERSISTED_NOTE}`);
+  // 下一批没有新的被拦的写：不再提示
+  assert.equal(blockedNoticeOf((await c.sm.step({ session, ops: SNAP })).notices), undefined);
+  // 第二批只列第二批拦下的
+  assert.equal(blockedNoticeOf((await stepWhileBlocking(c, session, pageId, [['http://api.example.org/x', '{"a":1}', 2]])).notices), '被拦的写：api.example.org method ×2');
+});
+
+test('blocked-write notice: no persisted-query among the reasons → no extra sentence; the persisted sentence appears even when that pair is not in the top 3', async () => {
+  const c = setupDecl(fakeDialog(allowing));
+  const { session, pageId } = await openAt(c, 'notice2');
+  assert.equal(blockedNoticeOf((await stepWhileBlocking(c, session, pageId, [['http://example.com/a', '{"a":1}', 1]])).notices), '被拦的写：example.com method ×1');
+  const n = (await stepWhileBlocking(c, session, pageId, [
+    ['http://a1.example.com/x', '{"a":1}', 5], ['http://a2.example.com/x', '{"a":1}', 4], ['http://a3.example.com/x', '{"a":1}', 3],
+    ['http://z.example.com/graphql', hashOnlyBody(), 1],
+  ])).notices;
+  assert.equal(blockedNoticeOf(n), `被拦的写：a1.example.com method ×5；a2.example.com method ×4；a3.example.com method ×3。${PERSISTED_NOTE}`);
+});
+
+test('--allow whose address only ever had persisted-query writes blocked in this session is refused with usage before any dialog (query string ignored, wildcard matches)', async () => {
+  const dialog = fakeDialog(allowing);
+  const c = setupDecl(dialog);
+  const { session, pageId } = await openAt(c, 'pq');
+  await blockWrites(c, pageId, [[`${D_URL}?op=q`, hashOnlyBody(), 1], [D_URL, hashOnlyBody(), 2]]);
+  const snaps = methodCount(c.fake, 'snapshot');
+  for (const allow of [[D_A], [{ method: 'POST', url: 'http://example.com/api/*' }], [D_A, D_B]]) {
+    await assert.rejects(c.sm.step({ session, ops: SNAP, allow }), usageWith(new RegExp(PERSISTED_NOTE)));
+  }
+  await settleDialog();
+  assert.equal(dialog.requests.length, 0, 'no dialog was shown');
+  assert.equal(methodCount(c.fake, 'snapshot'), snaps, 'nothing ran');
+  assert.equal(readResult((await c.sm.close({ session })).runDir).refusedSteps, 0);
+  // 没有拦写的地址、别的方法：照常弹框
+  const two = await openAt(c, 'pq2');
+  await blockWrites(c, two.pageId, [[D_URL, hashOnlyBody(), 1]]);
+  await assert.rejects(c.sm.step({ session: two.session, ops: SNAP, allow: [{ method: 'PUT', url: D_URL }] }), isCode('wait-approval'));
+  assert.equal(dialog.requests.length, 1);
+});
+
+test('--allow precheck: nothing blocked at the address yet → the dialog comes as usual', async () => {
+  const dialog = fakeDialog(allowing);
+  const c = setupDecl(dialog);
+  const { session, pageId } = await openAt(c, 'none');
+  assert.equal(blockedNoticeOf((await stepWhileBlocking(c, session, pageId, [['http://example.com/api/elsewhere', hashOnlyBody(), 1]])).notices), `被拦的写：example.com persisted-query ×1。${PERSISTED_NOTE}`);
+  await assert.rejects(c.sm.step({ session, ops: SNAP, allow: [D_A] }), isCode('wait-approval'));
+  await settleDialog();
+  assert.equal(dialog.requests.length, 1);
+});
+
+test('--allow precheck: a persisted-query block and a method block at the same address → the dialog comes as usual', async () => {
+  const dialog = fakeDialog(allowing);
+  const c = setupDecl(dialog);
+  const { session, pageId } = await openAt(c, 'mixed');
+  assert.equal(blockedNoticeOf((await stepWhileBlocking(c, session, pageId, [[D_URL, hashOnlyBody(), 1], [D_URL, '{"a":1}', 1]])).notices), `被拦的写：example.com method ×1；example.com persisted-query ×1。${PERSISTED_NOTE}`);
+  await assert.rejects(c.sm.step({ session, ops: SNAP, allow: [D_A] }), isCode('wait-approval'));
+  await settleDialog();
+  assert.equal(dialog.requests.length, 1);
+});
+
+test('--allow precheck: the table is kept by raw address, so two addresses that redact alike are told apart', async () => {
+  const dialog = fakeDialog(allowing);
+  const c = setupDecl(dialog);
+  const { session, pageId } = await openAt(c, 'raw');
+  const tokA = crypto.randomBytes(16).toString('hex');
+  const tokB = crypto.randomBytes(16).toString('hex');
+  const urlA = `http://example.com/api/${tokA}/q`;
+  const urlB = `http://example.com/api/${tokB}/q`;
+  await blockWrites(c, pageId, [[urlA, hashOnlyBody(), 1], [urlB, '{"a":1}', 1]]);   // A 上全是 persisted-query，B 上是 method
+  await assert.rejects(c.sm.step({ session, ops: SNAP, allow: [{ method: 'POST', url: urlB }] }), isCode('wait-approval'));   // 声明的是 B：照常弹框
+  await settleDialog();
+  assert.equal(dialog.requests.length, 1);
+  await assert.rejects(c.sm.step({ session, ops: SNAP, allow: [{ method: 'POST', url: urlA }] }), usageWith(new RegExp(PERSISTED_NOTE)));
+  assert.equal(dialog.requests.length, 1);
+  // 脱敏后的输出里没有原始地址里的 token
+  const out = JSON.stringify([(await c.sm.step({ session, ops: SNAP }).catch((e: unknown) => String(e))), readResult((await c.sm.close({ session })).runDir)]);
+  assert.ok(!out.includes(tokA) && !out.includes(tokB));
+});
+
+test('--allow precheck only fails earlier: a declaration that needs no dialog (already approved and in effect) is not refused', async () => {
+  const dialog = fakeDialog(allowing);
+  const c = setupDecl(dialog);
+  const { session, pageId } = await openAt(c, 'kept');
+  await declare(c, session, [D_A]);
+  assert.equal(blockedNoticeOf((await stepWhileBlocking(c, session, pageId, [[D_URL, hashOnlyBody(), 2]])).notices), `被拦的写：example.com persisted-query ×2。${PERSISTED_NOTE}`);
+  assert.equal((await c.sm.step({ session, ops: SNAP, allow: [D_A] })).exit, 0);   // 重复带同一条声明：照旧通过
+  // 新会话里同一条声明是「记住的」，也不弹框；它在这个会话里也先拦过只带哈希的查询
+  const two = await openAt(c, 'kept2');
+  await blockWrites(c, two.pageId, [[D_URL, hashOnlyBody(), 1]]);
+  assert.equal((await c.sm.step({ session: two.session, ops: SNAP, allow: [D_A] })).exit, 0);
+  assert.equal(dialog.requests.length, 1);
+});
+
+test('--allow precheck: the table holds at most 200 addresses; an address that did not fit is not refused', async () => {
+  const dialog = fakeDialog(allowing);
+  const c = setupDecl(dialog);
+  const { session, pageId } = await openAt(c, 'cap');
+  for (let i = 0; i < 201; i++) assert.ok(isFulfill403(await dPost(c, pageId, `http://example.com/api/p${i}`, hashOnlyBody())));
+  await assert.rejects(c.sm.step({ session, ops: SNAP, allow: [{ method: 'POST', url: 'http://example.com/api/p0' }] }), usageWith(new RegExp(PERSISTED_NOTE)));
+  await assert.rejects(c.sm.step({ session, ops: SNAP, allow: [{ method: 'POST', url: 'http://example.com/api/p200' }] }), isCode('wait-approval'));
 });
