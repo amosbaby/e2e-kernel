@@ -129,7 +129,7 @@ function approveNow(m: ModeResolver): void {
   assert.ok(p !== null, 'there is something pending');
   assert.equal(m.approvePending(p.hash), true);
 }
-const NO_STATE = { count: 0, hash: null, error: null, pending: null, pendingHash: null, approvals: 'absent', approvalsChanged: false };
+const NO_STATE = { count: 0, hash: null, error: null, pending: null, pendingHash: null, approvals: 'absent', approvalsChanged: false, loginModesLost: false };
 
 test('resolver: no file and nothing approved means no rules and nothing pending', () => {
   const { io } = fakeIo(null);
@@ -1179,4 +1179,40 @@ describe('groupHasDeny', () => {
     f.text = rulesFile([{ match: 'x.new.example.net', mode: 'deny' }], [prod, stage, { name: 'fresh', hosts: ['*.new.example.net'] }]); m.refresh();
     assert.equal(m.groupHasDeny('fresh'), false, 'a group that is only pending is not known yet');
   });
+});
+
+// ---- R11：批准记录丢失，login.json 里的主机按只读兜底 ----
+
+test('lost login modes: a host a profile logged in on is read-only (and counts as chosen at login) but is not listed, until the mode is written back; a rule that hits it wins; the flag follows', () => {
+  const store = ApprovalStore.open(storeFile(), () => {}, { lostLoginHosts: ['app.example.com', 'b.example.org'] });
+  const m = resolverOf(fakeIo(null).io, store);
+  assert.equal(m.resolve('app.example.com'), 'readonly');
+  assert.equal(m.ruleFor('app.example.com'), 'readonly');
+  assert.equal(m.hostChoice('app.example.com'), 'readonly', 'the mode timeline records host-choice');
+  assert.equal(m.isListed('app.example.com'), false, 'not listed: login still asks for a mode');
+  assert.equal(m.resolve('other.example.com'), 'default');
+  assert.equal(m.state().loginModesLost, true);
+  store.update((r) => { r.hostModes['app.example.com'] = 'default'; return r; });
+  assert.equal(m.resolve('app.example.com'), 'default');
+  assert.equal(m.isListed('app.example.com'), true);
+  assert.equal(m.state().loginModesLost, true, 'one host is still lost');
+  store.update((r) => { r.hostModes['b.example.org'] = 'readonly'; return r; });
+  assert.equal(m.state().loginModesLost, false);
+});
+
+test('lost login modes: an approved rule that hits the host is the mode, and a pending tightening still wins over the fallback only when stricter', () => {
+  const store = ApprovalStore.open(storeFile(), () => {}, { lostLoginHosts: ['app.example.com'] });
+  const { f, io } = fakeIo(JSON.stringify({ version: 1, rules: [{ match: 'app.example.com', mode: 'default' }] }));
+  const m = resolverOf(io, store);
+  assert.equal(m.resolve('app.example.com'), 'readonly', 'a pending relaxing rule does not lift the fallback');
+  approveNow(m);
+  assert.equal(m.resolve('app.example.com'), 'default');
+  assert.equal(m.hostChoice('app.example.com'), null, 'the rule decides, not the login');
+  f.text = JSON.stringify({ version: 1, rules: [{ match: 'app.example.com', mode: 'deny' }] });
+  m.refresh();
+  assert.equal(m.resolve('app.example.com'), 'denied');
+});
+
+test('lost login modes: a fresh store with nothing lost reports loginModesLost false', () => {
+  assert.equal(resolverOf(fakeIo(null).io).state().loginModesLost, false);
 });

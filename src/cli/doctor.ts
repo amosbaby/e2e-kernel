@@ -4,7 +4,7 @@ import type { Check, Driver } from '../driver/types.ts';
 import type { StatusResult } from '../kernel/server.ts';
 import { call } from '../shared/client.ts';
 import { redactText, safely } from '../shared/redact.ts';
-import { PROFILE_STATE_TEXT, lastLoginText } from './format.ts';
+import { LOGIN_MODES_LOST, PROFILE_STATE_TEXT, lastLoginText } from './format.ts';
 import { defaultManagerName } from '../kernel/approval.ts';
 import { DEFAULT_PROFILE, listProfiles } from '../kernel/profiles.ts';
 import { inspectRules } from '../kernel/rules.ts';
@@ -98,7 +98,7 @@ function profileChecks(home: Home): Check[] {
 }
 
 // 域名规则：自己读规则文件和批准记录，不要内核在跑。没有文件不算失败；文件有错 open 会被拒绝，批准记录读不了
-// 要重新批准全部规则，都算失败；有未批准的改动只是提醒（等人在弹框里批准）。
+// 要重新批准全部规则（内核也不会启动），都算失败；有未批准的改动、批准记录不在而有 profile 登录过，只是提醒。
 function rulesCheck(home: Home, selfCmd: string): Check {
   const name = 'rules';
   const r = inspectRules(home.rulesFile, home.approvalsFile);
@@ -106,6 +106,10 @@ function rulesCheck(home: Home, selfCmd: string): Check {
   if (error !== null) return { name, ok: false, detail: safely(() => redactText(error)), fix: `改好 $E2K_HOME/rules.json，或运行 ${selfCmd} rule list 看错误` };
   if (r.approvals === 'unreadable') {
     return { name, ok: false, detail: '批准记录读不了：现有规则全部要重新批准', fix: `停掉内核，检查 $E2K_HOME/approvals.json（内核自己的状态文件，不要手改），再运行 ${selfCmd} start` };
+  }
+  // 批准记录不在、而有 profile 登录过：内核仍能启动，登录过的主机按只读算（R11）。只是提醒，ok 不变；fix 是人该做的事。
+  if (r.approvals === 'absent' && listProfiles(home).some((p) => p.lastLogin !== null)) {
+    return { name, ok: true, detail: `${LOGIN_MODES_LOST}${r.pending ? `；规则文件有未批准的改动（${selfCmd} rule diff 查看）` : ''}`, fix: `对这些主机重新运行 ${selfCmd} login，选一次模式` };
   }
   if (r.pending) return { name, ok: true, detail: `${r.file.rules.length} 条，有未批准的改动（${selfCmd} rule diff 查看）` };
   return { name, ok: true, detail: r.file.hash === null ? '没有规则' : `${r.file.rules.length} 条，已批准` };

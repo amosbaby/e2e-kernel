@@ -24,6 +24,7 @@ import { hangingDriver } from '../support/hanging-driver.ts';
 import { makeTmpHome } from '../support/tmp-home.ts';
 import { answeringDeny, approving, choosingMode, choosingModeOnly, denying, fakeDialog } from '../support/fake-dialog.ts';
 import { ApprovalStore } from '../../src/kernel/approval-store.ts';
+import { recordLogin } from '../../src/kernel/profiles.ts';
 import { approveRulesFile } from '../support/approve-rules.ts';
 import { noFocus } from '../../src/kernel/focus.ts';
 
@@ -949,6 +950,53 @@ test('doctor reports the domain rules even when the kernel is not running: none,
     const { code, checks } = await doctorChecks(h.env);
     const u = checks.find((x) => x.name === 'rules');
     assert.equal(u?.ok, false); assert.equal(u?.detail, '批准记录读不了：现有规则全部要重新批准'); assert.match(u?.fix ?? '', /approvals\.json/); assert.equal(code, 22);
+  });
+});
+
+const LOST_TEXT = '批准记录不存在，但有 profile 登录过：登录时选的模式已经丢失，登录过的主机在重新 login 之前按只读算';
+
+test('status says the login modes are lost when the kernel reports loginModesLost, and an older kernel without the field prints nothing extra', () => {
+  const base = { version: '0.1.0', pid: 1, home: '/x', driver: { name: 'fake', capabilities: { networkInterception: true, crossProcessIframes: 'yes', nativeFormSubmit: 'yes', selectorDialect: 'playwright' } },
+    instance: 'stopped', sessions: [], profiles: [] } as unknown as StatusResult;
+  const rules = { count: 0, hash: null, error: null, pending: null, pendingHash: null, approvals: 'absent', approvalsChanged: false };
+  assert.match(formatStatus({ ...base, rules: { ...rules, loginModesLost: true } } as StatusResult), new RegExp(`^${LOST_TEXT}$`, 'm'));
+  assert.ok(!formatStatus({ ...base, rules: { ...rules, loginModesLost: false } } as StatusResult).includes('登录时选的模式'));
+  assert.ok(!formatStatus({ ...base, rules } as unknown as StatusResult).includes('登录时选的模式'), 'an older kernel has no such field');
+});
+
+test('status over a real kernel: no approvals record plus a profile that was logged in on a host prints the notice and loginModesLost true; without any login it does not', async () => {
+  await withRules(null, async (h) => {
+    recordLogin(h.home, 'default', new Date(), 'app.example.com');
+    const kk = await startKernel({ focus: noFocus, home: h.home, driver: new FakeDriver({ pages: pages() }), dialog: fakeDialog() });
+    try {
+      const t = io({ env: h.env }); assert.equal(await main(['status'], t), 0);
+      assert.match(t.outText(), new RegExp(`^${LOST_TEXT}$`, 'm'));
+      const j = io({ env: h.env }); assert.equal(await main(['status', '--json'], j), 0);
+      assert.equal((JSON.parse(j.outText()) as { rules: { loginModesLost: boolean } }).rules.loginModesLost, true);
+    } finally { await kk.stop(); }
+  });
+  await withRules(null, async (h) => {
+    const kk = await startKernel({ focus: noFocus, home: h.home, driver: new FakeDriver({ pages: pages() }), dialog: fakeDialog() });
+    try {
+      const t = io({ env: h.env }); assert.equal(await main(['status'], t), 0);
+      assert.ok(!t.outText().includes('登录时选的模式'));
+      const j = io({ env: h.env }); await main(['status', '--json'], j);
+      assert.equal((JSON.parse(j.outText()) as { rules: { loginModesLost: boolean } }).rules.loginModesLost, false);
+    } finally { await kk.stop(); }
+  });
+});
+
+test('doctor: no approvals record but a profile was logged in is an ok reminder with a fix (not a failure); with no login, or a readable record, there is no reminder', async () => {
+  await withRules(null, async (h) => {
+    const none = (await doctorChecks(h.env)).checks.find((x) => x.name === 'rules');
+    assert.equal(none?.ok, true); assert.equal(none?.fix, undefined); assert.match(none?.detail ?? '', /没有规则/);
+    recordLogin(h.home, 'default', new Date(), 'app.example.com');
+    const lost = (await doctorChecks(h.env)).checks.find((x) => x.name === 'rules');
+    assert.equal(lost?.ok, true); assert.equal(lost?.detail, LOST_TEXT);
+    assert.equal(lost?.fix, '对这些主机重新运行 node bin/e2k.js login，选一次模式');
+    ApprovalStore.open(h.home.approvalsFile, () => {}).update((r) => { r.hostModes['app.example.com'] = 'default'; return r; });   // 重新 login 写回了
+    const back = (await doctorChecks(h.env)).checks.find((x) => x.name === 'rules');
+    assert.equal(back?.ok, true); assert.equal(back?.fix, undefined); assert.ok(!(back?.detail ?? '').includes('登录时选的模式'));
   });
 });
 

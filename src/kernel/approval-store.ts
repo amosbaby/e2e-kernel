@@ -1,11 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, constants, fchmodSync, fstatSync, openSync, readSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, openSync, readSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { E2kError } from '../shared/errors.ts';
 
 // 批准记录（设计 5.4）：人批准过的东西，由内核自己存在 $E2K_HOME/approvals.json。
 // 只有内核写；启动时读一次，运行中以内存里的为准——磁盘上的文件被改了、删了、换成符号链接，都不会让内存里的批准降级，
-// 只会让 externallyChanged() 报一声（给 status 和 doctor 当提示）。读不了就当没批准过，现有规则全部重新批准。
+// 只会让 externallyChanged() 报一声（给 status 和 doctor 当提示）。读不了就当没批准过，现有规则全部重新批准（内核启动时读不了会拒绝启动，见 server.ts）。
+// 文件不在时（absent），login.json 里记过登录的主机，登录时选的模式（hostModes）已经丢了：这些主机按只读兜底，见 lostLoginMode。
 
 // 规范化后的放行声明；url 是规范化字符串（不带查询串）。
 export interface Declaration { method: string; url: string; operation: string | null }
@@ -120,7 +121,8 @@ function labelOf(file: string): string {
   return parseRecord(raw.text) === null ? 'unreadable' : `ok:${digest(raw.text)}`;
 }
 
-export interface StoreOptions { randomName?: () => string }
+// lostLoginHosts：规范化后的主机，是启动时 profile 的 login.json 里记着登录过的那些；fsync：落盘用（测试可换）。
+export interface StoreOptions { randomName?: () => string; fsync?: (fd: number) => void; lostLoginHosts?: readonly string[] }
 
 export class ApprovalStore {
   readonly startupStatus: ApprovalsStatus;
@@ -129,11 +131,14 @@ export class ApprovalStore {
   private readonly file: string;
   private readonly log: (line: string) => void;
   private readonly randomName: () => string;
+  private readonly fsync: (fd: number) => void;
+  private readonly lost: ReadonlySet<string>;   // 只在启动时文件不在（absent）时才有内容
 
   private constructor(file: string, log: (line: string) => void, o: StoreOptions) {
     this.file = file;
     this.log = log;
     this.randomName = o.randomName ?? (() => randomBytes(6).toString('hex'));
+    this.fsync = o.fsync ?? fsyncSync;
     const raw = readRaw(file);
     const parsed = raw.status === 'ok' ? parseRecord(raw.text) : null;
     if (raw.status === 'ok' && parsed !== null) {
@@ -146,6 +151,7 @@ export class ApprovalStore {
       this.expected = raw.status === 'absent' ? 'absent' : 'unreadable';
       if (this.startupStatus === 'unreadable') log('批准记录读不了：现有规则全部要重新批准');
     }
+    this.lost = new Set(this.startupStatus === 'absent' ? o.lostLoginHosts ?? [] : []);
   }
 
   static open(file: string, log: (line: string) => void, o: StoreOptions = {}): ApprovalStore {
@@ -165,6 +171,17 @@ export class ApprovalStore {
   // 某个主机（规范化后的）在登录时选的模式；没有为 null。键不一定是自己人写的：只认自己的属性（'constructor' 之类不算）。
   hostModeFor(host: string): HostMode | null {
     return Object.hasOwn(this.record.hostModes, host) ? this.record.hostModes[host]! : null;
+  }
+
+  // 批准记录丢失时的兜底（R11）：启动时文件不在、而这个主机在 login.json 里记过登录，记录里又没有它（还没重新 login 选过模式）→ 'readonly'。
+  // 只是兜底，不是「选过」：hostModeFor 不变，isListed 也不看它，所以对它再 login 还会问模式。
+  lostLoginMode(host: string): 'readonly' | null {
+    return this.lost.has(host) && !Object.hasOwn(this.record.hostModes, host) ? 'readonly' : null;
+  }
+
+  // 还在按只读兜底的主机（给 status 和 doctor 的提示用）；重新 login 写回模式之后就不在这里了。
+  lostLoginHosts(): string[] {
+    return [...this.lost].filter((h) => !Object.hasOwn(this.record.hostModes, h)).sort();
   }
 
   // f 拿到副本，返回新记录。先落盘、成功了才换内存里的：太大、形状不对、写不出去，内存和磁盘都不变。
@@ -203,9 +220,11 @@ export class ApprovalStore {
         const bytes = Buffer.from(text, 'utf8');
         let at = 0;
         while (at < bytes.length) at += writeSync(fd, bytes, at, bytes.length - at);
+        this.fsync(fd);   // 内容先落盘再 rename：断电后不会只剩一个空文件
         closeSync(fd);
         fd = -1;
         renameSync(tmp, this.file);
+        this.syncDir(dir);
         return;
       } catch (e) {
         if (fd >= 0) closeSync(fd);
@@ -216,5 +235,18 @@ export class ApprovalStore {
     }
     this.log('批准记录写不出去（临时文件名一直撞名）');
     throw new E2kError('needs-human', '批准记录写不进磁盘');
+  }
+
+  // rename 之后对目录 fsync，让改名本身落盘。rename 已经成功，这一步出错（有的文件系统不支持）只记日志，不算写失败。
+  private syncDir(dir: string): void {
+    let fd = -1;
+    try {
+      fd = openSync(dir, constants.O_RDONLY);
+      this.fsync(fd);
+    } catch (e) {
+      this.log(`批准记录所在目录没能 fsync（${(e as NodeJS.ErrnoException).code ?? 'error'}）`);
+    } finally {
+      if (fd >= 0) closeSync(fd);
+    }
   }
 }

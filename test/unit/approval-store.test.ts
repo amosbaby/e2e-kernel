@@ -205,3 +205,88 @@ test('store: a started-ok store sees the file it started with as unchanged', () 
     assert.equal(s.externallyChanged(), true);
   } finally { t.done(); }
 });
+
+// ---- R11：批准记录丢失时，login.json 里记的主机按只读兜底；写盘要 fsync ----
+
+test('lostLoginMode: with no approvals file, a host a profile logged in on is read-only until the record has an entry for it; hostModeFor still says null', () => {
+  const t = dir();
+  try {
+    const s = ApprovalStore.open(t.file, quiet, { lostLoginHosts: ['app.example.com', 'b.example.org'] });
+    assert.equal(s.startupStatus, 'absent');
+    assert.equal(s.lostLoginMode('app.example.com'), 'readonly');
+    assert.equal(s.hostModeFor('app.example.com'), null, 'hostModeFor only reads the record');
+    assert.equal(s.lostLoginMode('other.example.com'), null);
+    assert.deepEqual(s.lostLoginHosts(), ['app.example.com', 'b.example.org']);
+    s.update((r) => { r.hostModes['app.example.com'] = 'default'; return r; });   // 重新 login 选了模式
+    assert.equal(s.lostLoginMode('app.example.com'), null);
+    assert.equal(s.hostModeFor('app.example.com'), 'default');
+    assert.equal(s.lostLoginMode('b.example.org'), 'readonly');
+    assert.deepEqual(s.lostLoginHosts(), ['b.example.org']);
+    s.update((r) => { r.hostModes['b.example.org'] = 'deny'; return r; });
+    assert.deepEqual(s.lostLoginHosts(), []);
+  } finally { t.done(); }
+});
+
+test('lostLoginMode: a record that was read fine ignores the hosts it is given; so does one that is unreadable (the kernel does not start on that)', () => {
+  const t = dir();
+  try {
+    writeFileSync(t.file, JSON.stringify({ schema: 1, ...EMPTY }));
+    const ok = ApprovalStore.open(t.file, quiet, { lostLoginHosts: ['app.example.com'] });
+    assert.equal(ok.startupStatus, 'ok');
+    assert.equal(ok.lostLoginMode('app.example.com'), null);
+    assert.deepEqual(ok.lostLoginHosts(), []);
+    writeFileSync(t.file, '{');
+    const bad = ApprovalStore.open(t.file, quiet, { lostLoginHosts: ['app.example.com'] });
+    assert.equal(bad.startupStatus, 'unreadable');
+    assert.equal(bad.lostLoginMode('app.example.com'), null);
+    assert.deepEqual(bad.lostLoginHosts(), []);
+  } finally { t.done(); }
+});
+
+test('lostLoginMode: only own properties count, and no hosts given means nothing is lost', () => {
+  const t = dir();
+  try {
+    const s = ApprovalStore.open(t.file, quiet);
+    assert.deepEqual(s.lostLoginHosts(), []);
+    assert.equal(s.lostLoginMode('constructor'), null);
+    const x = ApprovalStore.open(t.file, quiet, { lostLoginHosts: ['constructor'] });
+    assert.equal(x.lostLoginMode('constructor'), 'readonly');
+  } finally { t.done(); }
+});
+
+test('writeAtomic: the temp file is fsynced before the rename and the directory after it', () => {
+  const t = dir();
+  try {
+    const seen: { at: string; tmpExists: boolean; fileExists: boolean; content: string | null }[] = [];
+    const tmp = join(t.d, '.approvals.json.fixed.tmp');
+    const probe = (at: string): void => {
+      const has = (p: string): boolean => { try { statSync(p); return true; } catch { return false; } };
+      seen.push({ at, tmpExists: has(tmp), fileExists: has(t.file), content: has(tmp) ? readFileSync(tmp, 'utf8') : null });
+    };
+    let calls = 0;
+    const s = ApprovalStore.open(t.file, quiet, { randomName: () => 'fixed', fsync: () => { probe(calls++ === 0 ? 'file' : 'dir'); } });
+    s.update(() => FULL);
+    assert.equal(seen.length, 2);
+    assert.equal(seen[0]!.at, 'file');
+    assert.deepEqual([seen[0]!.tmpExists, seen[0]!.fileExists], [true, false], 'first sync: temp file complete, not yet renamed');
+    assert.ok((seen[0]!.content ?? '').includes('"schema":1') && (seen[0]!.content ?? '').endsWith('\n'));
+    assert.deepEqual([seen[1]!.tmpExists, seen[1]!.fileExists], [false, true], 'second sync: after the rename');
+    assert.deepEqual(readApprovals(t.file), { record: FULL, status: 'ok' });
+  } finally { t.done(); }
+});
+
+test('writeAtomic: a failing fsync of the file is a write failure (needs-human), leaves no temp file and changes nothing; a failing directory sync after the rename is only logged', () => {
+  const t = dir();
+  try {
+    const logs: string[] = [];
+    const bad = ApprovalStore.open(t.file, (l) => { logs.push(l); }, { fsync: () => { throw Object.assign(new Error('x'), { code: 'EIO' }); } });
+    assert.throws(() => { bad.update(() => FULL); }, (e: unknown) => e instanceof E2kError && e.code === 'needs-human');
+    assert.deepEqual(readdirSync(t.d), [], 'no temp file, no record');
+    assert.deepEqual(bad.get(), EMPTY);
+    let n = 0;
+    const dirFails = ApprovalStore.open(t.file, (l) => { logs.push(l); }, { fsync: () => { if (n++ === 1) throw Object.assign(new Error('x'), { code: 'EINVAL' }); } });
+    dirFails.update(() => FULL);
+    assert.deepEqual(readApprovals(t.file), { record: FULL, status: 'ok' });
+    assert.ok(logs.some((l) => l.includes('目录')));
+  } finally { t.done(); }
+});

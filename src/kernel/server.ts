@@ -1,7 +1,7 @@
-import { chmodSync, closeSync, constants, fchmodSync, lstatSync, openSync, readFileSync, rmSync, unlinkSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, constants, fchmodSync, lstatSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import type { Server, Socket } from 'node:net';
-import { relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { NAVIGATION_TIMEOUT_MS } from '../driver/types.ts';
 import type { BrowserInfo, Capabilities, Driver, Instance } from '../driver/types.ts';
@@ -18,7 +18,7 @@ import { macFocus } from './focus.ts';
 import type { FocusKeeper } from './focus.ts';
 import type { RulesState } from './mode.ts';
 import { ApprovalStore } from './approval-store.ts';
-import { createRulesResolver } from './rules.ts';
+import { createRulesResolver, normalizeHost } from './rules.ts';
 import { listProfiles } from './profiles.ts';
 import type { ProfileInfo } from './profiles.ts';
 import { SessionManager } from './sessions.ts';
@@ -223,6 +223,42 @@ function trackInstances(driver: Driver, live: Set<Instance>): Driver {
   };
 }
 
+// ---- 批准记录（R11） ----
+
+// profile 的 login.json 里记着登录过的主机（规范化后，去重）：批准记录丢了的话，这些主机登录时选的模式就没了。
+function loggedInHosts(home: Home): string[] {
+  const hosts = new Set<string>();
+  for (const p of listProfiles(home)) {
+    if (p.lastLogin === null) continue;
+    try {
+      hosts.add(normalizeHost(p.lastLogin.host));
+    } catch {
+      // 规范化不了的主机名谈不上有模式
+    }
+  }
+  return [...hosts].sort();
+}
+
+const two = (n: number): string => String(n).padStart(2, '0');
+
+// 读不了的批准记录改名留底（approvals.json.unreadable-<yyyymmddHHMMss>，同名已有就加序号）：留给人看，也让下一次启动读到「不存在」而不是反复撞同一个坏文件。
+function keepAside(file: string): string {
+  const d = new Date();
+  const stamp = `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`;
+  for (let i = 0; i < 100; i++) {
+    const name = `${basename(file)}.unreadable-${stamp}${i === 0 ? '' : `-${i}`}`;
+    const target = join(dirname(file), name);
+    if (exists(target)) continue;
+    try {
+      renameSync(file, target);
+    } catch {
+      break;
+    }
+    return name;
+  }
+  throw new E2kError('needs-human', '批准记录读不了，也没能改名留底', '检查 $E2K_HOME/approvals.json：确认后删掉它或放回能读的版本再启动');
+}
+
 // ---- 启动 ----
 
 export async function startKernel(o: KernelOptions): Promise<KernelHandle> {
@@ -237,12 +273,22 @@ export async function startKernel(o: KernelOptions): Promise<KernelHandle> {
 
   await acquirePidFile(pidFile, socketPath);
   let log: KernelLog | undefined;
+  let store: ApprovalStore | undefined;
   const server = createServer({ allowHalfOpen: true });
   try {
     log = new KernelLog(logFile);
     if (exists(socketPath)) {
       if (await canConnect(socketPath)) throw alreadyRunning();
       rmSync(socketPath, { force: true });   // 被强杀的内核留下的 socket 文件
+    }
+    // 读批准记录放在「已在运行」检查之后（另一个内核在跑时不动它的文件）、listen 之前（拒绝启动时还没有 socket）。
+    // 读不了：改名留底再拒绝（失败关闭）；不存在：照常启动，但登录过的主机在重新 login 前按只读算。
+    const logLine = (line: string): void => { log?.write(line); };
+    store = ApprovalStore.open(home.approvalsFile, logLine, { lostLoginHosts: loggedInHosts(home) });
+    if (store.startupStatus === 'unreadable') {
+      const name = keepAside(home.approvalsFile);
+      logLine(`批准记录读不了：已留底为 ${name}，内核不启动`);
+      throw new E2kError('needs-human', `批准记录读不了，已留底为 ${name}；确认后删掉它或放回能读的版本再启动`);
     }
     await listen(server, socketPath);
     try {
@@ -256,16 +302,15 @@ export async function startKernel(o: KernelOptions): Promise<KernelHandle> {
     removeOwnPidFile(pidFile);
     throw e;
   }
-  return serve(o, server, log, pidFile);
+  return serve(o, server, log, pidFile, store);
 }
 
-function serve(o: KernelOptions, server: Server, log: KernelLog, pidFile: string): KernelHandle {
+function serve(o: KernelOptions, server: Server, log: KernelLog, pidFile: string, store: ApprovalStore): KernelHandle {
   const { home, driver } = o;
   const version = kernelVersion();
   const stopDeadlineMs = o.stopDeadlineMs ?? DEFAULT_STOP_DEADLINE_MS;
   const instances = new Set<Instance>();
-  // 唯一组装 SessionDeps 的地方。
-  const store = ApprovalStore.open(home.approvalsFile, (line) => { log.write(line); });
+  // 唯一组装 SessionDeps 的地方（批准记录已在 startKernel 里读好）。
   const modes = createRulesResolver(home.rulesFile, store);
   const dialog = o.dialog ?? osascriptDialog();
   const sessions = new SessionManager({
