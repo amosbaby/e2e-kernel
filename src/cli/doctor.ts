@@ -12,7 +12,8 @@ import { inspectRules } from '../kernel/rules.ts';
 import { E2kError } from '../shared/errors.ts';
 import { assertSocketPathFits, ensurePrivateDir } from '../shared/paths.ts';
 import type { Home } from '../shared/paths.ts';
-import { kernelVersion } from '../shared/version.ts';
+import { PROTOCOL_FEATURES } from '../shared/protocol.ts';
+import { kernelVersion, readBuildInfo, repoRootDir } from '../shared/version.ts';
 
 // e2k doctor 的自检项。每项只读不改：状态目录不存在时不替人建。
 
@@ -146,13 +147,32 @@ async function kernelChecks(home: Home, selfCmd: string): Promise<Check[]> {
       : failed('kernel-running', e);
     return [running, { name: 'kernel-version', ok: true, detail: '内核没在跑，跳过' }];
   }
-  const mine = kernelVersion();
   return [
     { name: 'kernel-running', ok: true, detail: `pid ${status.pid}` },
-    status.version === mine
-      ? { name: 'kernel-version', ok: true, detail: status.version }
-      : { name: 'kernel-version', ok: false, detail: `内核 ${status.version}，CLI ${mine}`, fix: `停掉内核后重新运行 ${selfCmd} start` },
+    kernelVersionCheck(status, selfCmd),
   ];
+}
+
+// 版本号不同就是不一致；内核报了 build 时再比协议功能数和提交号（旧内核没有 build，只比版本号）。
+// 提交号只在两边都读得到时比：读不到（没有 .git）不算偏差。
+function kernelVersionCheck(status: StatusResult, selfCmd: string): Check {
+  const name = 'kernel-version';
+  const mine = kernelVersion();
+  const restart = `停掉内核后重新运行 ${selfCmd} start`;
+  if (status.version !== mine) return { name, ok: false, detail: `内核 ${status.version}，CLI ${mine}`, fix: restart };
+  const b = status.build as StatusResult['build'] | undefined;
+  if (b === undefined) return { name, ok: true, detail: status.version };
+  if (b.features < PROTOCOL_FEATURES) {
+    return { name, ok: false, detail: `内核比这个 CLI 旧（协议功能 ${b.features}，CLI ${PROTOCOL_FEATURES}）`, fix: restart };
+  }
+  if (b.features > PROTOCOL_FEATURES) {
+    return { name, ok: false, detail: `内核比这个 CLI 新（协议功能 ${b.features}，CLI ${PROTOCOL_FEATURES}）`, fix: '换成和内核同一份代码的 CLI' };
+  }
+  const myCommit = readBuildInfo(repoRootDir()).commit;
+  if (b.commit !== null && myCommit !== null && b.commit !== myCommit) {
+    return { name, ok: false, detail: `内核提交 ${b.commit}，CLI 提交 ${myCommit}`, fix: restart };
+  }
+  return { name, ok: true, detail: status.version };
 }
 
 // selfCmd：这个 CLI 实际该怎么调用，写进 fix 里；managerName：取 launchctl managername 的办法，测试注入假的。

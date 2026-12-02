@@ -7,6 +7,9 @@ import { bool, httpUrl, int, oneOf, plainObject, str } from './validate.ts';
 // 内核和 CLI 之间的 socket 协议：一条连接一问一答，各一行 JSON，以 \n 结束。
 
 export const PROTOCOL_VERSION = 1;
+// 协议上加了请求键的功能数：每个给协议加键的改动 +1（不按键数）。status 的 build.features 报它；
+// CLI 和内核各带一份，doctor 比两边的数，内核比 CLI 旧时请求里的新键会被它拒绝（unexpected key）。
+export const PROTOCOL_FEATURES = 2;
 export const MAX_LINE_BYTES = 1_048_576;
 export const MAX_OPS_BYTES = 1_000_000;   // CLI 发送前对 ops 的 JSON 文本做的长度上限
 

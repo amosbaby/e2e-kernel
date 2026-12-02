@@ -1,12 +1,14 @@
 import { after, before, beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createServer } from 'node:net';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { main } from '../../src/cli/main.ts';
-import { saveCase } from '../../src/cli/commands.ts';
+import { makeSend, saveCase } from '../../src/cli/commands.ts';
+import { runDoctor } from '../../src/cli/doctor.ts';
 import { formatClose, formatOpen, formatStatus, formatStep } from '../../src/cli/format.ts';
 import type { Io } from '../../src/cli/main.ts';
 import { headlessDialog, noDialog } from '../../src/kernel/approval.ts';
@@ -16,7 +18,9 @@ import type { Driver } from '../../src/driver/types.ts';
 import { call } from '../../src/shared/client.ts';
 import { E2kError } from '../../src/shared/errors.ts';
 import type { Home } from '../../src/shared/paths.ts';
-import { MAX_OPS_BYTES } from '../../src/shared/protocol.ts';
+import { MAX_OPS_BYTES, PROTOCOL_FEATURES } from '../../src/shared/protocol.ts';
+import type { Response } from '../../src/shared/protocol.ts';
+import { readBuildInfo, repoRootDir } from '../../src/shared/version.ts';
 import type { OpenResult } from '../../src/shared/protocol.ts';
 import { FakeDriver } from '../support/fake-driver.ts';
 import type { FakePageSpec } from '../support/fake-driver.ts';
@@ -1080,6 +1084,120 @@ test('doctor without a kernel says how to start one', async () => {
   assert.equal(checks.find((c) => c.name === 'kernel-version')?.ok, true);
   assert.deepEqual(checks.map((c) => c.name),
     ['node-version', 'platform', 'home-permissions', 'socket-path-length', 'profile-default', 'rules', 'approval-dialog', 'fake', 'kernel-running', 'kernel-version']);
+});
+
+// ---- 构建信息和版本偏差（A1，R17）----
+
+test('status --json carries build: features is PROTOCOL_FEATURES, startedAt an ISO time, commit and builtAt what readBuildInfo reads', async () => {
+  const j = io(); assert.equal(await main(['status', '--json'], j), 0);
+  const r = JSON.parse(j.outText()) as { build: { commit: string | null; builtAt: string | null; startedAt: string; features: number } };
+  assert.equal(r.build.features, PROTOCOL_FEATURES);
+  assert.match(r.build.startedAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+  assert.ok(Date.now() - Date.parse(r.build.startedAt) < 10 * 60_000 && Date.parse(r.build.startedAt) <= Date.now());
+  assert.deepEqual([r.build.commit, r.build.builtAt], [readBuildInfo(repoRootDir()).commit, readBuildInfo(repoRootDir()).builtAt]);
+  if (r.build.commit !== null) assert.match(r.build.commit, /^[0-9a-f]{12}$/, 'redaction leaves the commit alone');
+});
+
+test('status text prints the kernel line: commit, build time, start time, browser provider', () => {
+  const st = { version: '0.1.0', pid: 1, home: '/x', build: { commit: 'abcdef012345', builtAt: '2026-12-01T00:00:00.000Z', startedAt: '2026-12-02T01:02:03.000Z', features: PROTOCOL_FEATURES },
+    driver: { name: 'fake', browser: { provider: 'ego-lite', label: 'x', honorsNoStartupWindow: true }, capabilities: { networkInterception: true, crossProcessIframes: 'yes', nativeFormSubmit: 'yes', selectorDialect: 'playwright' } },
+    instance: 'stopped', sessions: [], profiles: [] } as unknown as StatusResult;
+  assert.match(formatStatus(st), /^内核 abcdef012345 构建于 2026-12-01T00:00:00\.000Z 启动于 2026-12-02T01:02:03\.000Z，浏览器 ego-lite$/m);
+  const none = { ...st, build: { ...st.build, commit: null, builtAt: null }, driver: { ...st.driver, browser: undefined } } as unknown as StatusResult;
+  assert.match(formatStatus(none), /^内核 未知 构建于 未知 启动于 2026-12-02T01:02:03\.000Z，浏览器 未知$/m);
+});
+
+const KERNEL_OLDER = '内核比这个 CLI 旧：请人重启内核（status 里看它的启动时间和提交）';
+const unexpectedKey = (message: string): Response => ({ v: 1, id: 'x', ok: false, error: { code: 'usage', message } });
+const rejected = async (r: Response): Promise<E2kError> => {
+  const home = makeTmpHome();
+  try {
+    await makeSend(home.home, 'e2k', async () => r)('step', {});
+  } catch (e) { return e as E2kError; } finally { home.cleanup(); }
+  throw new Error('makeSend did not throw');
+};
+
+test('makeSend: the kernel saying "unexpected key" after local validation means an older kernel; next says to restart it', async () => {
+  const e = await rejected(unexpectedKey('params has an unexpected key "x"'));
+  assert.equal(e.code, 'usage'); assert.equal(e.message, 'params has an unexpected key "x"'); assert.equal(e.next, KERNEL_OLDER);
+  const nested = await rejected(unexpectedKey('params.ops[0] has an unexpected key "waitUntil"'));
+  assert.equal(nested.next, KERNEL_OLDER);
+});
+
+test('makeSend: other usage messages, other codes and a kernel-given next are left alone', async () => {
+  const other = await rejected(unexpectedKey('params.url must be a string'));
+  assert.equal(other.code, 'usage'); assert.equal(other.next, undefined);
+  const withNext = await rejected({ v: 1, id: 'x', ok: false, error: { code: 'busy', message: 'params has an unexpected key "x"', next: 'later' } });
+  assert.equal(withNext.code, 'busy'); assert.equal(withNext.next, 'later');
+  const usageNext = await rejected({ v: 1, id: 'x', ok: false, error: { code: 'usage', message: 'params.url must be a string', next: 'fix it' } });
+  assert.equal(usageNext.next, 'fix it');
+});
+
+// 假内核：在 home 的 socket 上对每个请求回 reply 给的回应（只回话，不做别的）。
+function stubKernel(home: Home, reply: (method: string) => unknown): Promise<{ close(): Promise<void> }> {
+  const server = createServer((sock) => {
+    let buf = '';
+    sock.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      const nl = buf.indexOf('\n');
+      if (nl < 0) return;
+      const req = JSON.parse(buf.slice(0, nl)) as { id: string; method: string };
+      sock.end(`${JSON.stringify({ v: 1, id: req.id, ...(reply(req.method) as object) })}\n`);
+    });
+    sock.on('error', () => undefined);
+  });
+  return new Promise((resolve) => {
+    server.listen(home.socket, () => { resolve({ close: () => new Promise<void>((done) => { server.close(() => { done(); }); }) }); });
+  });
+}
+
+test('a real CLI command against a kernel that rejects a key: exit 2 with the older-kernel hint', async () => {
+  const h = makeTmpHome();
+  const k = await stubKernel(h.home, () => ({ ok: false, error: { code: 'usage', message: 'params has an unexpected key "url"' } }));
+  try {
+    const t = io({ env: h.env });
+    assert.equal(await main(['open', 'http://localhost:5173/'], t), 2);
+    assert.ok(t.errText().includes(KERNEL_OLDER), t.errText());
+  } finally { await k.close(); h.cleanup(); }
+});
+
+type KernelBuild = { commit: string | null; builtAt: string | null; startedAt: string; features: number };
+async function kernelVersionCheck(version: string, build: KernelBuild | undefined): Promise<DocCheck> {
+  const h = makeTmpHome();
+  const k = await stubKernel(h.home, () => ({ ok: true, result: { version, pid: 1, ...(build === undefined ? {} : { build }) } }));
+  try {
+    const checks = await runDoctor(h.home, new FakeDriver({ pages: pages() }), 'e2k', async () => 'Aqua');
+    return checks.find((c) => c.name === 'kernel-version') as DocCheck;
+  } finally { await k.close(); h.cleanup(); }
+}
+const myCommit = readBuildInfo(repoRootDir()).commit;
+const build = (o: Partial<KernelBuild> = {}): KernelBuild => ({ commit: myCommit, builtAt: null, startedAt: '2026-12-02T00:00:00.000Z', features: PROTOCOL_FEATURES, ...o });
+
+test('doctor kernel-version: a kernel with fewer protocol features than the CLI fails and says to restart it', async () => {
+  const c = await kernelVersionCheck('0.1.0', build({ features: PROTOCOL_FEATURES - 1 }));
+  assert.equal(c.ok, false); assert.match(c.detail, /内核比这个 CLI 旧/); assert.equal(c.fix, '停掉内核后重新运行 e2k start');
+});
+
+test('doctor kernel-version: a kernel with more features than the CLI fails too (the CLI is the old one)', async () => {
+  const c = await kernelVersionCheck('0.1.0', build({ features: PROTOCOL_FEATURES + 1 }));
+  assert.equal(c.ok, false); assert.match(c.detail, /内核比这个 CLI 新/); assert.ok(c.fix !== undefined && !c.fix.includes('start'));
+});
+
+test('doctor kernel-version: a different commit fails; an unknown commit on either side does not', async (t) => {
+  const other = myCommit === '0123456789ab' ? 'ba9876543210' : '0123456789ab';
+  if (myCommit !== null) {
+    const c = await kernelVersionCheck('0.1.0', build({ commit: other }));
+    assert.equal(c.ok, false); assert.ok(c.detail.includes(other) && c.detail.includes(myCommit)); assert.equal(c.fix, '停掉内核后重新运行 e2k start');
+  } else t.diagnostic('no .git here: the CLI side of the commit comparison is not exercised');
+  assert.equal((await kernelVersionCheck('0.1.0', build({ commit: null }))).ok, true);
+});
+
+test('doctor kernel-version: an old kernel without build (same version) is ok; a different version still fails', async () => {
+  const c = await kernelVersionCheck('0.1.0', undefined);
+  assert.equal(c.ok, true); assert.equal(c.detail, '0.1.0');
+  const d = await kernelVersionCheck('0.0.9', undefined);
+  assert.equal(d.ok, false); assert.equal(d.detail, '内核 0.0.9，CLI 0.1.0');
+  assert.equal((await kernelVersionCheck('0.1.0', build())).ok, true);
 });
 
 test('start runs until the stop signal and cleans up', async () => {

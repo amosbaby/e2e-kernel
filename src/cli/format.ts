@@ -189,6 +189,7 @@ export function formatStatus(r: StatusResult): string {
   const c = r.driver.capabilities;
   const lines = [
     `版本 ${inline(r.version)}  pid ${r.pid}`,
+    ...(r.build === undefined ? [] : [`内核 ${inline(r.build.commit ?? '未知')} 构建于 ${inline(r.build.builtAt ?? '未知')} 启动于 ${inline(r.build.startedAt)}，浏览器 ${inline(r.driver.browser?.provider ?? '未知')}`]),
     `状态目录 ${inline(r.home)}`,
     `驱动 ${inline(r.driver.name)}（网络拦截 ${c.networkInterception ? '能' : '不能'}，跨进程 iframe ${inline(c.crossProcessIframes)}，` +
       `原生表单提交 ${inline(c.nativeFormSubmit)}，SharedWorker ${inline(c.sharedWorkers ?? 'unknown')}，选择器 ${inline(c.selectorDialect)}）`,

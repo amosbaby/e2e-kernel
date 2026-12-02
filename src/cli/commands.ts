@@ -38,19 +38,26 @@ export const realClock = { now: (): number => Date.now(), sleep: (ms: number): P
 
 export type Send = (method: Method, params: unknown) => Promise<unknown>;
 
-// 发给内核。内核没在跑时补上启动命令；内核回的错误原样往上抛（code、message、next 都不改）。
-export function makeSend(home: Home, selfCmd: string): Send {
+const KERNEL_OLDER_NEXT = '内核比这个 CLI 旧：请人重启内核（status 里看它的启动时间和提交）';
+
+// 发给内核。内核没在跑时补上启动命令；内核回的错误原样往上抛（code、message 不改，next 见下）。
+// 参数在这里之前已经过本地的 validateParams：本地认的键、内核却说多余（unexpected key），只能是内核比这个 CLI 旧（A1），
+// 这时 next 换成重启内核的提示。callFn 是测试注入点。
+export function makeSend(home: Home, selfCmd: string, callFn: typeof call = call): Send {
   return async (method, params) => {
     let r;
     try {
-      r = await call(home, method, params);
+      r = await callFn(home, method, params);
     } catch (e) {
       if (e instanceof E2kError && e.code === 'needs-human' && e.next === undefined) {
         throw new E2kError(e.code, e.message, `运行 ${selfCmd} start（前台运行，可以放到后台）`);
       }
       throw e;
     }
-    if (!r.ok) throw new E2kError(r.error.code, r.error.message, r.error.next);
+    if (!r.ok) {
+      const older = r.error.code === 'usage' && /has an unexpected key/.test(r.error.message);
+      throw new E2kError(r.error.code, r.error.message, older ? KERNEL_OLDER_NEXT : r.error.next);
+    }
     return r.result;
   };
 }

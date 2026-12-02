@@ -8,10 +8,10 @@ import type { BrowserInfo, Capabilities, Driver, Instance } from '../driver/type
 import { E2kError } from '../shared/errors.ts';
 import { assertSocketPathFits, ensurePrivateDir, resolveInside } from '../shared/paths.ts';
 import type { Home } from '../shared/paths.ts';
-import { KERNEL_SKIP_KEYS, MAX_LINE_BYTES, PROTOCOL_VERSION, parseRequest, validateParams } from '../shared/protocol.ts';
+import { KERNEL_SKIP_KEYS, MAX_LINE_BYTES, PROTOCOL_FEATURES, PROTOCOL_VERSION, parseRequest, validateParams } from '../shared/protocol.ts';
 import type { Request, Response, SessionInfo } from '../shared/protocol.ts';
 import { redactDeep, redactText, safely } from '../shared/redact.ts';
-import { kernelVersion } from '../shared/version.ts';
+import { kernelVersion, readBuildInfo, repoRootDir } from '../shared/version.ts';
 import { Approvals, osascriptDialog } from './approval.ts';
 import type { Dialog } from './approval.ts';
 import { macFocus } from './focus.ts';
@@ -35,7 +35,10 @@ export interface KernelOptions {
 }
 // abort()：关停进行中时再来一次停止信号用——不再等任何期限，直接停浏览器实例、断开连接、清理文件。
 export interface KernelHandle { stop(): Promise<void>; abort(): Promise<void> }
-export interface StatusResult { version: string; pid: number; home: string;
+// build：这个内核启动时读到的构建信息（R17）；commit 是提交号前 12 位、builtAt 是 dist 入口文件的 mtime，读不到为 null；
+// features 是 PROTOCOL_FEATURES。旧内核没有这个字段。
+export interface BuildStatus { commit: string | null; builtAt: string | null; startedAt: string; features: number }
+export interface StatusResult { version: string; pid: number; home: string; build: BuildStatus;
   driver: { name: string; capabilities: Capabilities; browser?: BrowserInfo }; instance: 'stopped' | 'running'; sessions: SessionInfo[]; profiles: ProfileInfo[]; rules: RulesState; headless?: true }
 
 const DEFAULT_IDLE_MS = 15 * 60_000;
@@ -301,6 +304,7 @@ export async function startKernel(o: KernelOptions): Promise<KernelHandle> {
 function serve(o: KernelOptions, server: Server, log: KernelLog, pidFile: string, store: ApprovalStore): KernelHandle {
   const { home, driver } = o;
   const version = kernelVersion();
+  const build: BuildStatus = { ...readBuildInfo(repoRootDir()), startedAt: new Date().toISOString(), features: PROTOCOL_FEATURES };
   const stopDeadlineMs = o.stopDeadlineMs ?? DEFAULT_STOP_DEADLINE_MS;
   const instances = new Set<Instance>();
   // 唯一组装 SessionDeps 的地方（批准记录已在 startKernel 里读好）。
@@ -322,7 +326,7 @@ function serve(o: KernelOptions, server: Server, log: KernelLog, pidFile: string
   const status = (): StatusResult => {
     modes.refresh();
     return {
-      version, pid: process.pid, home: home.root, driver: { name: driver.name, capabilities: { ...driver.capabilities }, ...(driver.browser === undefined ? {} : { browser: { ...driver.browser } }) },
+      version, pid: process.pid, home: home.root, build: { ...build }, driver: { name: driver.name, capabilities: { ...driver.capabilities }, ...(driver.browser === undefined ? {} : { browser: { ...driver.browser } }) },
       instance: sessions.instanceState(), sessions: sessions.list(),
       profiles: listProfiles(home), rules: modes.state(),
       ...(o.headless === true ? { headless: true as const } : {}),
