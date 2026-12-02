@@ -1,7 +1,7 @@
 import type { Decision, RequestInfo } from '../driver/types.ts';
 import type { Mode } from '../shared/protocol.ts';
 import type { Declaration } from './approval-store.ts';
-import { graphqlKind, isMutationLikeUrl, isPersistedOnly, isStrictQuery, looksGraphql, operationsAre, persistedHashes } from './graphql.ts';
+import { graphqlKind, isMutationLikeUrl, isPersistedGet, isPersistedOnly, isStrictQuery, looksGraphql, operationsAre, persistedGetHash, persistedHashes } from './graphql.ts';
 import { DECLARABLE_METHODS } from './declarations.ts';
 import { matchEndpoint, parseEndpoint } from './rules.ts';
 import type { Endpoint, PersistedSet } from './rules.ts';
@@ -111,10 +111,12 @@ function logoutHit(list: readonly Endpoint[], req: RequestInfo): boolean {
 const anyMatch = (list: readonly Endpoint[], req: RequestInfo): boolean => list.some((e) => matchEndpoint(e, req.method, req.url));
 
 // 放行声明命中：方法和 URL 命中（URL 按接口写法匹配，带查询串的请求不会命中）；带 operation 的，请求体每一项的 operationName 都要等于它。
-// 不带 operation 的声明只放行「这个地址上的写」：mutation 不归它（调用方已先判过）。只带哈希的持久化查询不归任何声明（带不带 operation 都一样）。
-// 声明读不懂就当没命中（失败关闭）。mutationOnly：只认带 operation 的声明。
+// 不带 operation 的声明只放行「这个地址上的非 GraphQL 写和 GraphQL query」（R2）：graphqlKind 是 mutation、subscription、unknown 的都不归它
+// （截断、重复 query 键、multipart、表单、别的持久化形状、/graphql 上读不到体，都落在 unknown 里）。
+// 只带哈希的持久化查询不归任何声明（带不带 operation 都一样）。声明读不懂就当没命中（失败关闭）。mutationOnly：只认带 operation 的声明。
 function declaredHit(req: RequestInfo, declared: readonly Declaration[], mutationOnly: boolean): boolean {
   if (isPersistedOnly(req.body)) return false;   // 只带哈希的持久化查询：文档看不到，operationName 是客户端自报的，任何声明都不覆盖
+  const kind = graphqlKind(req.body, req.contentType, req.url);
   return declared.some((d) => {
     if (mutationOnly && d.operation === null) return false;
     try {
@@ -123,18 +125,30 @@ function declaredHit(req: RequestInfo, declared: readonly Declaration[], mutatio
     } catch {
       return false;
     }
-    return d.operation === null ? true : operationsAre(req.body, d.operation);
+    return d.operation === null ? kind === null || kind === 'query' : operationsAre(req.body, d.operation);
   });
+}
+
+// GET 形式的持久化查询能不能走白名单：哈希形状严格，且在某个白名单接口（POST 写法，这里不看方法）上；URL 的查询串和片段不参与接口匹配。
+function persistedGetAllowed(req: RequestInfo, ctx: PolicyCtx): boolean {
+  const hash = persistedGetHash(req.url);
+  if (hash === null) return false;
+  const cut = [req.url.indexOf('#'), req.url.indexOf('?')].filter((i) => i >= 0);
+  const bare = cut.length === 0 ? req.url : req.url.slice(0, Math.min(...cut));
+  return ctx.persisted.some((p) => matchEndpoint({ ...p.endpoint, method: '*' }, req.method, bare) && p.hashes.includes(hash));
 }
 
 // 只读模式的判定顺序（顺序就是语义，不能换）：
 // ① 命中登出 → 拦（任何方法，先于一切）；② 安全方法无体 → 照 M2a；③ 判出 mutation → 只有带 operation 的声明命中才放行，否则拦；
 // ④ 命中读型 POST 且体不像 GraphQL → 放行；⑤ 持久化查询：体形状严格、URL 命中某个接口、哈希全在它的白名单里 → 放行；
-// ⑥ 命中放行声明 → 放行；⑦ M2a 其余：持久化查询拦、严格 query 放行、其余拦 method。
+// ⑥ 命中放行声明 → 放行；⑦ M2a 其余：持久化查询拦、严格 query（只在 graphql 路径上）放行、其余拦 method。
+// ②里的安全方法：URL 带持久化查询（GET ?extensions=…persistedQuery…）也拦，除非哈希在这个接口的白名单里。
 function decideReadonly(req: RequestInfo, ctx: PolicyCtx): PolicyVerdict {
   if (logoutHit(ctx.logout, req)) return block(req, 'logout');
   if (isSafeMethod(req.method) && req.body === null) {
-    return isMutationLikeUrl(req.url) ? block(req, 'graphql-mutation') : PASS;
+    if (isMutationLikeUrl(req.url)) return block(req, 'graphql-mutation');
+    if (isPersistedGet(req.method, req.url)) return persistedGetAllowed(req, ctx) ? allow('persisted-query') : block(req, 'persisted-query');
+    return PASS;
   }
   if (graphqlKind(req.body, req.contentType, req.url) === 'mutation' || isMutationLikeUrl(req.url)) {
     return declaredHit(req, ctx.declared, true) ? allow('declared') : block(req, 'graphql-mutation');
@@ -168,7 +182,9 @@ export const policy: WritePolicy = Object.freeze({
     // 命中 mutation 样的 URL 记 graphql-mutation（与会话路径同一原因）；带体的安全方法记 unattributed。白名单里的写仍一概不放行。
     if (isSafeMethod(req.method)) {
       if (req.body !== null) return block({ ...req, isNavigation: false }, 'unattributed');
-      return isMutationLikeUrl(req.url) ? block({ ...req, isNavigation: false }, 'graphql-mutation') : PASS;
+      if (isMutationLikeUrl(req.url)) return block({ ...req, isNavigation: false }, 'graphql-mutation');
+      // 持久化查询的 GET 也拦（R4）；未归属请求不看白名单，一律拦。
+      return isPersistedGet(req.method, req.url) ? block({ ...req, isNavigation: false }, 'persisted-query') : PASS;
     }
     return block({ ...req, isNavigation: false }, 'unattributed');
   },

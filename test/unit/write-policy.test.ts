@@ -309,7 +309,9 @@ test('a mutation on a read-POST url is still blocked as graphql-mutation, in eve
 
 test('a GraphQL-looking body on a read-POST url is not a read-post: a strict query goes the strict-query way, the rest is blocked', () => {
   const verdict = (r: RequestInfo) => policy.decide(r, readPostCtx);
-  const q = verdict(searchPost(j({ query: '{a}' })));
+  blocked(verdict(searchPost(j({ query: '{a}' }))), 'method');   // 严格 query 只在 graphql 路径上放行（R3）：这个地址不是
+  const gqlRead = ctxOf({ readPosts: [ep('POST', `${API}/graphql`)] });
+  const q = policy.decide(pqPost(j({ query: '{a}' })), gqlRead);
   assert.deepEqual([q.decision, q.reason, q.allowedBy], [{ action: 'continue', followRedirects: false }, null, null]);   // 严格 query：allowedBy 为 null
   blocked(verdict(searchPost(j({ Query: '{a}' }))), 'method');
   blocked(verdict(searchPost(j({ query: 5 }))), 'method');
@@ -319,7 +321,8 @@ test('a GraphQL-looking body on a read-POST url is not a read-post: a strict que
   blocked(verdict(searchPost('{"query":"{a}","x":"cut', {})), 'method');
   blocked(verdict(searchPost('{"term":"x","Query":"{a}', {})), 'method');
   blocked(verdict(searchPost('mutation{a} {b', { contentType: 'application/graphql' })), 'graphql-mutation');
-  const doc = verdict(searchPost('{a}', { contentType: 'application/graphql' }));   // 一份文档：不算读型 POST，按严格 query 放行
+  blocked(verdict(searchPost('{a}', { contentType: 'application/graphql' })), 'method');   // 一份文档：不算读型 POST，也不在 graphql 路径上
+  const doc = policy.decide(pqPost('{a}', { contentType: 'application/graphql' }), gqlRead);   // graphql 路径上：不算读型 POST，按严格 query 放行
   assert.deepEqual([doc.reason, doc.allowedBy], [null, null]);
   blocked(verdict(searchPost('subscription { a }', { contentType: 'application/graphql' })), 'method');   // 不是严格 query：拦
 });
@@ -509,4 +512,95 @@ test('read-POST: a body whose GraphQL kind is unknown is not a read-post (trunca
   allowedAs(verdict(searchPost(j({ term: 'x' }))), 'read-post');
   allowedAs(verdict(searchPost('term=x', { contentType: 'application/x-www-form-urlencoded' })), 'read-post');
   allowedAs(verdict(searchPost('--b\r\nContent-Disposition: form-data; name="file"\r\n\r\nabc\r\n--b--\r\n', mp)), 'read-post');
+});
+
+// ---- 写策略收紧（M4 任务 2：R2、R3、R4） ----
+
+const gqlNoOp = ctxOf({ declared: [decl('POST', `${API}/graphql`, null)] });
+const atGql = (body: string | null, o: Partial<RequestInfo> = {}) => pqPost(body, o);
+
+test('R2: a declaration without an operation does not cover GraphQL it cannot classify as null or query', () => {
+  const notDeclared = (r: RequestInfo) => {
+    const v = policy.decide(r, gqlNoOp);
+    assert.equal(v.allowedBy, null);
+    assert.deepEqual(v.decision, BLOCK_JSON);
+    assert.ok(v.reason === 'graphql-mutation' || v.reason === 'method', String(v.reason));
+  };
+  notDeclared(atGql('{"query":"{a}","query":"mutation{x}"}'));                                   // 重复 query 键
+  notDeclared(atGql('{"query":"mutation{x}","query":"{a}"}'));
+  const big = `{"operationName":"M","variables":{"pad":"${'x'.repeat(70 * 1024)}"},"query":"mutation M{a}"}`.slice(0, 64 * 1024);
+  assert.ok(Buffer.byteLength(big) >= 64 * 1024);
+  notDeclared(atGql(big));                                                                       // 截断的 JSON 体
+  notDeclared(atGql(`mutation{x}${' '.repeat(64 * 1024)}`, { contentType: 'application/graphql' }));   // 超长的文档体
+  notDeclared(atGql(`{"query":"mutation{x}","pad":"${'x'.repeat(64 * 1024)}"}`));                // 超长但能解析
+  const mp = '--b\r\nContent-Disposition: form-data; name="operations"\r\n\r\n{"query":"mutation{x}"}\r\n--b--\r\n';
+  notDeclared(atGql(mp, { contentType: 'multipart/form-data; boundary=b' }));
+  notDeclared(atGql('query=mutation{x}', { contentType: 'application/x-www-form-urlencoded' }));
+  notDeclared(atGql(j({ documentId: 'abc' })));
+  notDeclared(atGql(j({ queryId: 'abc' })));
+  notDeclared(atGql(j({ id: 'abc', variables: {} })));
+  notDeclared(atGql(j([{ query: '{a}' }, { id: 'abc', variables: {} }])));
+  notDeclared(atGql(j({ query: '{a}', documentId: 'abc' })));
+  notDeclared(atGql('subscription{a}', { contentType: 'application/graphql' }));
+  notDeclared(atGql(j({ query: 'subscription{a}' })));
+  notDeclared(atGql(null));                                                                      // /graphql 上读不到体：判不出，也不放
+});
+
+test('R2: only graphql paths are reclassified: the same persisted-looking JSON on a REST path stays covered by that path\'s declaration', () => {
+  const ctx = ctxOf({ declared: [decl('POST', `${API}/v1/items`, null)] });
+  const at = (body: string | null) => req({ method: 'POST', url: `${API}/v1/items`, contentType: JSON_CT, body });
+  allowedAs(policy.decide(at(j({ id: 'abc', variables: {} })), ctx), 'declared');
+  allowedAs(policy.decide(at(j({ documentId: 'abc' })), ctx), 'declared');
+  allowedAs(policy.decide(at(j({ name: 'x' })), ctx), 'declared');
+  allowedAs(policy.decide(at(null), ctx), 'declared');
+});
+
+test('R2: what a declaration without an operation still covers: queries, shorthand and batches of queries, and a declared operation still covers its mutation', () => {
+  allowedAs(policy.decide(atGql(j({ query: '{a}' })), gqlNoOp), 'declared');
+  allowedAs(policy.decide(atGql(j({ query: 'query Q { a }', variables: { n: 1 } })), gqlNoOp), 'declared');
+  allowedAs(policy.decide(atGql(j([{ query: '{a}' }, { query: 'query{b}' }])), gqlNoOp), 'declared');
+  allowedAs(policy.decide(atGql('{ a }', { contentType: 'application/graphql' }), gqlNoOp), 'declared');
+  const save = ctxOf({ declared: [decl('POST', `${API}/graphql`, 'Save')] });
+  allowedAs(policy.decide(atGql(j({ operationName: 'Save', query: 'mutation Save{x}' })), save), 'declared');
+  allowedAs(policy.decide(atGql(j({ operationName: 'Save', variables: {} })), save), 'declared');
+});
+
+test('R3: a strict query is only let through on a graphql path', () => {
+  const rest = (body: string | null, o: Partial<RequestInfo> = {}) => req({ method: 'POST', url: `${API}/v1/orders/42/cancel`, contentType: JSON_CT, body, ...o });
+  blocked(policy.decide(rest(j({ query: '{a}' })), ctxOf()), 'method');
+  blocked(policy.decide(rest('{ a }', { contentType: 'application/graphql' }), ctxOf()), 'method');
+  const q = policy.decide(atGql(j({ query: '{a}' })), ctxOf());
+  assert.deepEqual([q.decision, q.reason, q.allowedBy], [{ action: 'continue', followRedirects: false }, null, null]);
+  const upper = policy.decide(atGql(j({ query: '{a}' }), { url: `${API}/API/GraphQL/v2` }), ctxOf());
+  assert.deepEqual([upper.reason, upper.allowedBy], [null, null]);
+});
+
+const hash64 = (c: string): string => c.repeat(64);
+const extParam = (hash: string, extra = ''): string => `extensions=${encodeURIComponent(JSON.stringify({ persistedQuery: { version: 1, sha256Hash: hash } }))}${extra}`;
+const getPq = (hash: string, o: Partial<RequestInfo> = {}): RequestInfo => req({ method: 'GET', url: `${API}/graphql?operationName=Q&${extParam(hash)}`, ...o });
+
+test('R4: a GET that carries a persisted query is blocked unless its hash is whitelisted for that address', () => {
+  const h = hash64('c');
+  blocked(policy.decide(getPq(h), ctxOf()), 'persisted-query');
+  blocked(policy.decide(getPq(h, { method: 'HEAD' }), ctxOf()), 'persisted-query');
+  blocked(policy.decide(req({ method: 'GET', url: `${API}/graphql?EXTENSIONS=${encodeURIComponent('{"PersistedQuery":{}}')}` }), ctxOf()), 'persisted-query');
+  const ctx = ctxOf({ persisted: [{ endpoint: ep('POST', `${API}/graphql`), hashes: [h] }] });
+  allowedAs(policy.decide(getPq(h), ctx), 'persisted-query');
+  blocked(policy.decide(getPq(hash64('d')), ctx), 'persisted-query');
+  blocked(policy.decide(getPq(h, { url: `${API}/other?${extParam(h)}` }), ctx), 'persisted-query');
+  blocked(policy.decide(getPq(h, { url: `${API}/graphql?${extParam(h)}&${extParam(hash64('d'))}` }), ctx), 'persisted-query');
+  blocked(policy.decide(getPq(h, { url: `${API}/graphql?query=%7Ba%7D&${extParam(h)}` }), ctx), 'persisted-query');
+  blocked(policy.decide(getPq(h, { url: `${API}/graphql?query=mutation%7Ba%7D&${extParam(h)}` }), ctx), 'graphql-mutation');
+  // 不是持久化查询的 extensions 参数照旧放行
+  assert.equal(policy.decide(req({ method: 'GET', url: `${API}/graphql?extensions=${encodeURIComponent('{"tracing":true}')}` }), ctxOf()).reason, null);
+  assert.equal(policy.decide(req({ method: 'GET', url: `${API}/graphql?extensions=not-json` }), ctxOf()).reason, null);
+  assert.equal(policy.decide(req({ method: 'GET', url: `${API}/page?x=1` }), ctxOf()).reason, null);
+});
+
+test('R4: an unattributed GET carrying a persisted query is blocked whatever the whitelist says', () => {
+  const h = hash64('c');
+  const v = policy.decideUnattributed(getPq(h, { isNavigation: true }), { anyReadonly: true, logout: [], denied: false });
+  assert.deepEqual([v.decision, v.reason, v.allowedBy], [BLOCK_JSON, 'persisted-query', null]);
+  assert.equal(policy.decideUnattributed(getPq(h), { anyReadonly: false, logout: [], denied: false }).reason, null);
+  assert.equal(policy.decideUnattributed(req({ method: 'GET', url: `${API}/graphql?extensions=%7B%7D` }), { anyReadonly: true, logout: [], denied: false }).reason, null);
 });

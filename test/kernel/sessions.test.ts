@@ -2618,7 +2618,7 @@ const D_SAVE: AllowItem = { method: 'POST', url: D_GQL, operation: 'Save' };
 const SNAP: Op[] = [{ op: 'snapshot' }];
 const allowing = (r: DialogRequest): DialogResult => ({ kind: 'button', button: r.buttons.includes('放行') ? '放行' : '拒绝' });
 const gqlMutation = (op: string): string => JSON.stringify({ operationName: op, query: `mutation ${op} { a }` });
-const lineOf = (a: AllowItem): string => `${a.method} ${a.url}${a.operation === undefined ? '（这个地址上的所有写；GraphQL mutation 不在内，要放行 mutation 得写 operation）' : `（只放行 operation ${a.operation}）`}`;
+const lineOf = (a: AllowItem): string => `${a.method} ${a.url}${a.operation === undefined ? '（这个地址上的非 GraphQL 写和 GraphQL query；mutation 和判不出类别的 GraphQL 不在内，要放行得写 operation）' : `（只放行 operation ${a.operation}）`}`;
 
 function setupDecl(dialog: Dialog, readonlyHosts: string[] = ['example.com'], now?: () => number) {
   const rules = mutableRules(readonlyHosts);
@@ -5017,7 +5017,7 @@ test('step --allow entries already in the open --allow list (granted 可写) are
   assert.equal(writesBoxes(dialog).length, 0);
   await assert.rejects(sm.step({ session: r.session, ops: SNAP, allow: [ALLOW_SAVE, { method: 'PUT', url: 'http://127.0.0.1:5173/api/more' }] }), isCode('wait-approval'));
   await settleDialog();
-  assert.deepEqual(writesBoxes(dialog).map((d) => d.lines.filter((l) => l.startsWith('PUT ') || l.startsWith('POST '))), [['PUT http://127.0.0.1:5173/api/more（这个地址上的所有写；GraphQL mutation 不在内，要放行 mutation 得写 operation）']]);
+  assert.deepEqual(writesBoxes(dialog).map((d) => d.lines.filter((l) => l.startsWith('PUT ') || l.startsWith('POST '))), [['PUT http://127.0.0.1:5173/api/more（这个地址上的非 GraphQL 写和 GraphQL query；mutation 和判不出类别的 GraphQL 不在内，要放行得写 operation）']]);
 });
 
 test('step --allow refused for a deny host: usage error, nothing runs, nothing is in force', async () => {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { graphqlKind, hasRepeatedKey, isMutationLikeUrl, isPersistedOnly, isStrictQuery, looksGraphql, operationsAre, persistedHashes } from '../../src/kernel/graphql.ts';
+import { graphqlKind, hasRepeatedKey, isMutationLikeUrl, isPersistedGet, isPersistedOnly, isStrictQuery, looksGraphql, operationsAre, persistedHashes } from '../../src/kernel/graphql.ts';
 
 const JSON_CT = 'application/json';
 const URL_GQL = 'http://localhost/graphql';
@@ -87,7 +87,7 @@ test('not GraphQL: null; unparseable bodies on a /graphql path: unknown', () => 
   assert.equal(kind(null, null, URL_GQL), 'unknown');
   assert.equal(kind(j({ name: 'x' }), JSON_CT, URL_GQL), 'unknown', 'a /graphql path with a body that has no query');
   assert.equal(kind(j({ name: 'x' }), JSON_CT, 'http://localhost/api/GraphQL/v2'), 'unknown', 'path match ignores case');
-  assert.equal(kind('{"query":"mutation { a }', JSON_CT, URL_API), 'unknown', 'a cut-off JSON body that mentions query is not trusted as plain JSON');
+  assert.equal(kind('{"query":"{ a }', JSON_CT, URL_API), 'unknown', 'a cut-off JSON body that mentions query is not trusted as plain JSON');
   assert.equal(kind(j({ query: 'mutation { a }' }), JSON_CT, 'not a url'), 'mutation');
 });
 
@@ -221,6 +221,9 @@ test('the cut-off check counts bytes, not characters', () => {
 });
 
 // ---- isPersistedOnly / isStrictQuery ----
+// isStrictQuery 只在 graphql 路径上放行：没给 url 时用 graphql 路径。
+const strict = (method: string, body: string | null, ct: string | null, url = URL_GQL): boolean => isStrictQuery(method, body, ct, url);
+
 
 test('isPersistedOnly: a persistedQuery extension without a string query', () => {
   const ext = { persistedQuery: { version: 1, sha256Hash: 'x' } };
@@ -246,69 +249,69 @@ test('isPersistedOnly: a persistedQuery extension without a string query', () =>
 
 test('isStrictQuery: accepts only a POST query with a selection set in a known content type', () => {
   const q = j({ query: 'query{a}' });
-  assert.equal(isStrictQuery('POST', q, JSON_CT), true);
-  assert.equal(isStrictQuery('post', q, 'Application/JSON; charset=utf-8'), true);
-  assert.equal(isStrictQuery('POST', j({ query: '{a}' }), JSON_CT), true);
-  assert.equal(isStrictQuery('POST', '{ a }', 'application/graphql'), true);
-  assert.equal(isStrictQuery('POST', '# c\nquery Q { a }', 'application/graphql; charset=utf-8'), true);
-  assert.equal(isStrictQuery('POST', j([{ query: 'query{a}' }, { query: '{b}' }]), JSON_CT), true);
-  assert.equal(isStrictQuery('GET', q, JSON_CT), false);
-  assert.equal(isStrictQuery('DELETE', q, JSON_CT), false);
-  assert.equal(isStrictQuery('POST', q, 'text/plain'), false);
-  assert.equal(isStrictQuery('POST', q, null), false);
-  assert.equal(isStrictQuery('POST', q, 'application/x-www-form-urlencoded'), false);
-  assert.equal(isStrictQuery('POST', null, JSON_CT), false);
+  assert.equal(strict('POST', q, JSON_CT), true);
+  assert.equal(strict('post', q, 'Application/JSON; charset=utf-8'), true);
+  assert.equal(strict('POST', j({ query: '{a}' }), JSON_CT), true);
+  assert.equal(strict('POST', '{ a }', 'application/graphql'), true);
+  assert.equal(strict('POST', '# c\nquery Q { a }', 'application/graphql; charset=utf-8'), true);
+  assert.equal(strict('POST', j([{ query: 'query{a}' }, { query: '{b}' }]), JSON_CT), true);
+  assert.equal(strict('GET', q, JSON_CT), false);
+  assert.equal(strict('DELETE', q, JSON_CT), false);
+  assert.equal(strict('POST', q, 'text/plain'), false);
+  assert.equal(strict('POST', q, null), false);
+  assert.equal(strict('POST', q, 'application/x-www-form-urlencoded'), false);
+  assert.equal(strict('POST', null, JSON_CT), false);
 });
 
 test('isStrictQuery: a query without a selection set, a mutation, a subscription, a batch with one bad item, or garbage is rejected', () => {
-  assert.equal(isStrictQuery('POST', j({ query: 'query builder' }), JSON_CT), false);
-  assert.equal(isStrictQuery('POST', j({ query: 'query Q($a: Int)' }), JSON_CT), false);
-  assert.equal(isStrictQuery('POST', j({ query: 'query Q # {\n' }), JSON_CT), false, 'a brace inside a comment does not count');
-  assert.equal(isStrictQuery('POST', 'query Q # {\n', 'application/graphql'), false);
-  assert.equal(isStrictQuery('POST', j({ query: 'mutation{a}' }), JSON_CT), false);
-  assert.equal(isStrictQuery('POST', j({ query: 'subscription{a}' }), JSON_CT), false);
-  assert.equal(isStrictQuery('POST', j([{ query: 'query{a}' }, { query: 'mutation{b}' }]), JSON_CT), false);
-  assert.equal(isStrictQuery('POST', j([{ query: 'query{a}' }, { query: 'query builder' }]), JSON_CT), false);
-  assert.equal(isStrictQuery('POST', j([{ query: 'query{a}' }, { x: 1 }]), JSON_CT), false);
-  assert.equal(isStrictQuery('POST', j({ query: 1 }), JSON_CT), false);
-  assert.equal(isStrictQuery('POST', '{"query":"query{', JSON_CT), false);
-  assert.equal(isStrictQuery('POST', j({ extensions: { persistedQuery: { sha256Hash: 'x' } } }), JSON_CT), false);
-  assert.equal(isStrictQuery('POST', j({ a: 1 }), JSON_CT), false);
-  assert.equal(isStrictQuery('POST', 'a=1', JSON_CT), false);
+  assert.equal(strict('POST', j({ query: 'query builder' }), JSON_CT), false);
+  assert.equal(strict('POST', j({ query: 'query Q($a: Int)' }), JSON_CT), false);
+  assert.equal(strict('POST', j({ query: 'query Q # {\n' }), JSON_CT), false, 'a brace inside a comment does not count');
+  assert.equal(strict('POST', 'query Q # {\n', 'application/graphql'), false);
+  assert.equal(strict('POST', j({ query: 'mutation{a}' }), JSON_CT), false);
+  assert.equal(strict('POST', j({ query: 'subscription{a}' }), JSON_CT), false);
+  assert.equal(strict('POST', j([{ query: 'query{a}' }, { query: 'mutation{b}' }]), JSON_CT), false);
+  assert.equal(strict('POST', j([{ query: 'query{a}' }, { query: 'query builder' }]), JSON_CT), false);
+  assert.equal(strict('POST', j([{ query: 'query{a}' }, { x: 1 }]), JSON_CT), false);
+  assert.equal(strict('POST', j({ query: 1 }), JSON_CT), false);
+  assert.equal(strict('POST', '{"query":"query{', JSON_CT), false);
+  assert.equal(strict('POST', j({ extensions: { persistedQuery: { sha256Hash: 'x' } } }), JSON_CT), false);
+  assert.equal(strict('POST', j({ a: 1 }), JSON_CT), false);
+  assert.equal(strict('POST', 'a=1', JSON_CT), false);
 });
 
 test('isStrictQuery: an optional url makes a query parameter count too', () => {
   const q = j({ query: 'query{a}' });
-  assert.equal(isStrictQuery('POST', q, JSON_CT, 'http://localhost/graphql'), true);
-  assert.equal(isStrictQuery('POST', q, JSON_CT, 'http://localhost/graphql?query=query%7Ba%7D'), false, 'a url query parameter is ambiguous, so it fails closed');
-  assert.equal(isStrictQuery('POST', q, JSON_CT, 'http://localhost/graphql?query=mutation%7Ba%7D'), false);
+  assert.equal(strict('POST', q, JSON_CT, 'http://localhost/graphql'), true);
+  assert.equal(strict('POST', q, JSON_CT, 'http://localhost/graphql?query=query%7Ba%7D'), false, 'a url query parameter is ambiguous, so it fails closed');
+  assert.equal(strict('POST', q, JSON_CT, 'http://localhost/graphql?query=mutation%7Ba%7D'), false);
 });
 
 test('isStrictQuery: a repeated query key is rejected, however it is written', () => {
-  assert.equal(isStrictQuery('POST', '{"query":"mutation{b}","query":"query{a}"}', JSON_CT), false);
-  assert.equal(isStrictQuery('POST', '{"query":"query{a}","query":"query{a}"}', JSON_CT), false);
-  assert.equal(isStrictQuery('POST', '{"query":"mutation{b}","quer\\u0079":"query{a}"}', JSON_CT), false);
-  assert.equal(isStrictQuery('POST', '{"query":"query{a}","Query":"mutation{b}"}', JSON_CT), false);
-  assert.equal(isStrictQuery('POST', '[{"query":"query{a}"},{"query":"query{b}","query":"query{c}"}]', JSON_CT), false);
-  assert.equal(isStrictQuery('POST', '{"query":"query{a}","variables":{"query":1}}', JSON_CT), true, 'a nested object is not an operation');
-  assert.equal(isStrictQuery('POST', '[{"query":"query{a}"},{"query":"query{b}"}]', JSON_CT), true, 'one key per operation is fine');
-  assert.equal(isStrictQuery('POST', '{"query":"query{a(s: \\"query\\":)}"}', JSON_CT), true, 'text inside a string is not a key');
+  assert.equal(strict('POST', '{"query":"mutation{b}","query":"query{a}"}', JSON_CT), false);
+  assert.equal(strict('POST', '{"query":"query{a}","query":"query{a}"}', JSON_CT), false);
+  assert.equal(strict('POST', '{"query":"mutation{b}","quer\\u0079":"query{a}"}', JSON_CT), false);
+  assert.equal(strict('POST', '{"query":"query{a}","Query":"mutation{b}"}', JSON_CT), false);
+  assert.equal(strict('POST', '[{"query":"query{a}"},{"query":"query{b}","query":"query{c}"}]', JSON_CT), false);
+  assert.equal(strict('POST', '{"query":"query{a}","variables":{"query":1}}', JSON_CT), true, 'a nested object is not an operation');
+  assert.equal(strict('POST', '[{"query":"query{a}"},{"query":"query{b}"}]', JSON_CT), true, 'one key per operation is fine');
+  assert.equal(strict('POST', '{"query":"query{a(s: \\"query\\":)}"}', JSON_CT), true, 'text inside a string is not a key');
 });
 
 test('isStrictQuery: a url-side query parameter in any separator style is rejected', () => {
   const q = j({ query: 'query{a}' });
-  assert.equal(isStrictQuery('POST', q, JSON_CT, 'http://localhost/graphql?x=1;query=mutation%7Bb%7D'), false);
-  assert.equal(isStrictQuery('POST', q, JSON_CT, 'http://localhost/graphql?x=1;QUERY=query%7Ba%7D'), false);
-  assert.equal(isStrictQuery('POST', q, JSON_CT, 'http://localhost/graphql?x=1&query=query%7Ba%7D'), false);
-  assert.equal(isStrictQuery('POST', q, JSON_CT, 'http://localhost/graphql?x=1&notquery=1'), true);
+  assert.equal(strict('POST', q, JSON_CT, 'http://localhost/graphql?x=1;query=mutation%7Bb%7D'), false);
+  assert.equal(strict('POST', q, JSON_CT, 'http://localhost/graphql?x=1;QUERY=query%7Ba%7D'), false);
+  assert.equal(strict('POST', q, JSON_CT, 'http://localhost/graphql?x=1&query=query%7Ba%7D'), false);
+  assert.equal(strict('POST', q, JSON_CT, 'http://localhost/graphql?x=1&notquery=1'), true);
 });
 
 test('isStrictQuery: an operation object may only carry the standard keys', () => {
-  assert.equal(isStrictQuery('POST', j({ query: '{a}', variables: { a: 1 }, operationName: 'X', extensions: { tracing: true } }), JSON_CT), true);
-  assert.equal(isStrictQuery('POST', j({ query: '{status: open}', name: 'x' }), JSON_CT), false);
-  assert.equal(isStrictQuery('POST', j({ query: '{a}', extra: 1 }), JSON_CT), false);
-  assert.equal(isStrictQuery('POST', j([{ query: '{a}' }, { query: '{b}', name: 'x' }]), JSON_CT), false);
-  assert.equal(isStrictQuery('POST', j({ query: '{a}', extensions: { persistedQuery: { sha256Hash: 'x' } } }), JSON_CT), false);
+  assert.equal(strict('POST', j({ query: '{a}', variables: { a: 1 }, operationName: 'X', extensions: { tracing: true } }), JSON_CT), true);
+  assert.equal(strict('POST', j({ query: '{status: open}', name: 'x' }), JSON_CT), false);
+  assert.equal(strict('POST', j({ query: '{a}', extra: 1 }), JSON_CT), false);
+  assert.equal(strict('POST', j([{ query: '{a}' }, { query: '{b}', name: 'x' }]), JSON_CT), false);
+  assert.equal(strict('POST', j({ query: '{a}', extensions: { persistedQuery: { sha256Hash: 'x' } } }), JSON_CT), false);
 });
 
 test('isMutationLikeUrl: a mutation, or an unreadable query parameter that mentions one, in any separator style', () => {
@@ -329,9 +332,9 @@ test('isMutationLikeUrl: a mutation, or an unreadable query parameter that menti
 test('url query parameters are found by decoded key in every separator style', () => {
   const q = j({ query: 'query{a}' });
   for (const tail of ['x=1;%71uery=query%7Ba%7D', 'x=1;%51uery=query%7Ba%7D', 'x=1;que%72y=query%7Ba%7D', 'x=1&%71uery=1', '%71uery', 'x=1;%zzuery=1', 'x=1;+query=1']) {
-    assert.equal(isStrictQuery('POST', q, JSON_CT, `http://localhost/graphql?${tail}`), tail === 'x=1;+query=1', tail);
+    assert.equal(strict('POST', q, JSON_CT, `http://localhost/graphql?${tail}`), tail === 'x=1;+query=1', tail);
   }
-  assert.equal(isStrictQuery('POST', q, JSON_CT, 'http://localhost/graphql?x=1#;query=1'), true, 'a fragment is not a query');
+  assert.equal(strict('POST', q, JSON_CT, 'http://localhost/graphql?x=1#;query=1'), true, 'a fragment is not a query');
   for (const tail of ['x=1;%71uery=mutation%7Ba%7D', 'x=1;%51uery=mutation%7Ba%7D', 'x=1;que%72y=%0Bmutation%7Ba%7D', 'x=1;%zzuery=mutation%7Ba%7D']) {
     assert.equal(isMutationLikeUrl(`http://localhost/graphql?${tail}`), true, tail);
   }
@@ -515,4 +518,74 @@ test('persistedHashes refuses content types that only look like application/json
     assert.equal(persistedHashes('POST', body, ct), null, ct);
   }
   assert.deepEqual(persistedHashes('POST', body, 'APPLICATION/JSON ; charset=utf-8'), [H1]);
+});
+
+// ---- M4 任务 2：R2 的分类、R3、R4 ----
+
+test('R2: a repeated query key is unknown, unless a mutation is visible', () => {
+  assert.equal(kind('{"query":"{a}","query":"{b}"}', JSON_CT, URL_GQL), 'unknown');
+  assert.equal(kind('{"query":"{a}","Query":"{b}"}', JSON_CT, URL_GQL), 'unknown');
+  assert.equal(kind('[{"query":"{a}"},{"query":"{b}","query":"{c}"}]', JSON_CT, URL_GQL), 'unknown');
+  assert.equal(kind('{"query":"{a}","variables":{"query":1}}', JSON_CT, URL_GQL), 'query', 'a nested object is not the operation');
+  assert.equal(kind('{"query":"{a}","query":"mutation{x}"}', JSON_CT, URL_GQL) === 'query', false);
+});
+
+test('R2: a truncated or unparsable JSON body that mentions mutation is a mutation', () => {
+  const pad = 'x'.repeat(70 * 1024);
+  const cut = (text: string): string => text.slice(0, 64 * 1024);
+  assert.equal(kind(cut(`{"query":"mutation M{a}","variables":{"pad":"${pad}"}}`), JSON_CT, URL_GQL), 'mutation');
+  assert.equal(kind(cut(`{"query":"mutation M{a}","variables":{"pad":"${pad}"}}`), JSON_CT, URL_API), 'mutation');
+  assert.equal(kind(cut(`mutation M{a} ${pad}`), JSON_CT, URL_GQL), 'mutation', 'a raw document under a JSON content type, on a graphql path');
+  assert.equal(kind(cut(`mutation M{a} ${pad}`), 'application/graphql', URL_API), 'mutation');
+  assert.equal(kind('{"query":"mutation M{a}', JSON_CT, URL_GQL), 'mutation');
+  assert.equal(kind('{"query":"mutation M{a}', JSON_CT, URL_API), 'mutation');
+  assert.equal(kind(cut(`{"operationName":"M","variables":{"pad":"${pad}"},"query":"mutation M{a}"}`), JSON_CT, URL_GQL), 'unknown', 'the mutation is beyond the cap: unknown, never a query');
+  assert.equal(kind(cut(`{"query":"{a}","pad":"${pad}"}`), JSON_CT, URL_GQL), 'unknown', 'truncated and no mutation word: still unknown');
+  assert.equal(kind('{"query":"{a}', JSON_CT, URL_GQL), 'unknown');
+  assert.equal(kind('{"note":"a mutation of the plan', JSON_CT, URL_API), null, 'not GraphQL-looking on a REST path: unchanged');
+  assert.equal(kind(cut(`a mutation of the plan ${pad}`), 'text/plain', URL_API), null, 'a big non-GraphQL body on a REST path: unchanged');
+});
+
+test('R2: persisted-looking shapes are unknown on a graphql path only', () => {
+  for (const body of [j({ documentId: 'abc' }), j({ queryId: 'abc' }), j({ id: 'abc', variables: {} }), j([{ query: '{a}' }, { documentId: 'abc' }]),
+    j({ query: '{a}', documentId: 'abc' }), j({ query: '{a}', queryId: 'abc' })]) {
+    assert.equal(kind(body, JSON_CT, URL_GQL), 'unknown', body);
+    assert.equal(kind(body, JSON_CT, URL_API), body.includes('"query"') ? kind(body, JSON_CT, URL_API) : null, body);
+  }
+  assert.equal(kind(j({ id: 'abc', variables: {} }), JSON_CT, URL_API), null);
+  assert.equal(kind(j({ documentId: 'abc' }), JSON_CT, URL_API), null);
+  assert.equal(kind(j({ id: 'abc' }), JSON_CT, URL_API), null);
+  assert.equal(kind(j({ query: '{a}', id: 'abc', variables: {} }), JSON_CT, URL_GQL), 'query', 'a query document is present: the id is just a field');
+  assert.equal(kind(j({ query: '{a}', documentId: 'abc' }), JSON_CT, URL_API), 'query');
+});
+
+test('R3: isStrictQuery needs a graphql path segment', () => {
+  const q = j({ query: '{a}' });
+  assert.equal(isStrictQuery('POST', q, JSON_CT, URL_GQL), true);
+  assert.equal(isStrictQuery('POST', q, JSON_CT, 'http://localhost/api/GraphQL/v2'), true);
+  assert.equal(isStrictQuery('POST', q, JSON_CT, URL_API), false);
+  assert.equal(isStrictQuery('POST', q, JSON_CT, 'http://localhost/v1/orders/42/cancel'), false);
+  assert.equal(isStrictQuery('POST', q, JSON_CT), false, 'no url: not a graphql path');
+  assert.equal(isStrictQuery('POST', '{ a }', 'application/graphql', URL_API), false);
+});
+
+test('R4: isPersistedGet reads the extensions url parameter', () => {
+  const ext = (o: unknown): string => encodeURIComponent(JSON.stringify(o));
+  const pq = { persistedQuery: { version: 1, sha256Hash: 'a'.repeat(64) } };
+  assert.equal(isPersistedGet('GET', `${URL_GQL}?extensions=${ext(pq)}`), true);
+  assert.equal(isPersistedGet('get', `${URL_GQL}?x=1&extensions=${ext(pq)}`), true);
+  assert.equal(isPersistedGet('HEAD', `${URL_GQL}?extensions=${ext(pq)}`), true);
+  assert.equal(isPersistedGet('GET', `${URL_GQL}?Extensions=${ext({ PersistedQuery: {} })}`), true, 'names are case-insensitive');
+  assert.equal(isPersistedGet('GET', `${URL_GQL}?x=1;extensions=${ext(pq)}`), true, 'a semicolon separates too');
+  assert.equal(isPersistedGet('GET', `${URL_GQL}?extensions=${ext(pq).replace(/%20/g, '+')}`), true);
+  assert.equal(isPersistedGet('GET', `${URL_API}?extensions=${ext(pq)}`), true, 'any path');
+  assert.equal(isPersistedGet('POST', `${URL_GQL}?extensions=${ext(pq)}`), false, 'only GET and HEAD');
+  assert.equal(isPersistedGet('OPTIONS', `${URL_GQL}?extensions=${ext(pq)}`), false);
+  assert.equal(isPersistedGet('GET', `${URL_GQL}?extensions=${ext({ tracing: true })}`), false);
+  assert.equal(isPersistedGet('GET', `${URL_GQL}?extensions=${ext([pq])}`), false);
+  assert.equal(isPersistedGet('GET', `${URL_GQL}?extensions=nope`), false);
+  assert.equal(isPersistedGet('GET', `${URL_GQL}?extensions=%E0%A4%A`), false);
+  assert.equal(isPersistedGet('GET', `${URL_GQL}?extensionsx=${ext(pq)}`), false);
+  assert.equal(isPersistedGet('GET', `${URL_GQL}#extensions=${ext(pq)}`), false, 'a fragment is not a parameter');
+  assert.equal(isPersistedGet('GET', URL_GQL), false);
 });

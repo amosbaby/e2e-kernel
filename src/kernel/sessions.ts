@@ -911,7 +911,7 @@ export class SessionManager {
     return {
       title: 'e2k：放行写请求',
       lines: [`会话：${s.name}（组 ${s.group}）`, `页面所在主机：${host}`, '要放行这些写请求（批准后，只读主机上也能发出）：',
-        ...pending.map((d) => `${d.method} ${d.url}${d.operation === null ? '（这个地址上的所有写；GraphQL mutation 不在内，要放行 mutation 得写 operation）' : `（只放行 operation ${d.operation}）`}`),
+        ...pending.map((d) => `${d.method} ${d.url}${d.operation === null ? '（这个地址上的非 GraphQL 写和 GraphQL query；mutation 和判不出类别的 GraphQL 不在内，要放行得写 operation）' : `（只放行 operation ${d.operation}）`}`),
         ...(deny ? ['这是「不允许」的域名：只在这次会话里有效，不会记住'] : []),
         '', '拒绝：不放行（默认）'],
       buttons: ['拒绝', '放行'], defaultButton: '拒绝', timeoutSec: APPROVAL_TIMEOUT_SEC,

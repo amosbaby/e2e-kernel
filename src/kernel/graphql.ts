@@ -8,6 +8,8 @@ export type GraphqlKind = 'query' | 'mutation' | 'subscription' | 'unknown';
 const MAX_BODY_BYTES = 64 * 1024;
 
 const WORD = /[_0-9A-Za-z]/;
+// 截断或解析不了的体里，只要原文出现 mutation 这个词，就按 mutation 算（多拦只会更严）。
+const MUTATION_WORD = /\bmutation\b/;
 // GraphQL 词法里合法的标点（括号另处理）；其余字符说明文档不合法或我们读不懂，不下结论。
 const PUNCT = '!$&.:=@|-+';
 
@@ -104,8 +106,16 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 // 一个 JSON 对象（单个操作）。不是 GraphQL 形状给 null。
 // `query` 键不分大小写匹配：只有唯一一个、而且恰好是小写 `query` 的键才按普通情形处理；
 // 多于一个、或唯一的键不是小写，都对每个字符串值各扫一遍，有 mutation 就是 mutation，否则 unknown。
-// （同一个键重复出现时 JSON.parse 取最后一个，前面的读不到：这只是报告分组的边界，docs/reference.md 写明了；拦截不靠它，isStrictQuery 看到重复的 query 键就不放行。）
-function ofOperation(o: Record<string, unknown>): GraphqlKind | null {
+// 同一个键重复出现时 JSON.parse 取最后一个，前面的读不到：这由 graphqlOfBody 按原文另判（重复的 query 键给 unknown）。
+// gqlPath（路径上有 graphql 段）时，带 documentId、queryId，或有 id 加 variables 而没有 query 的对象是别的持久化形状（文档在服务端），
+// 判 unknown（R2）；别的路径上这样的体是普通 REST 体，不改判。
+function ofOperation(o: Record<string, unknown>, gqlPath: boolean): GraphqlKind | null {
+  const base = ofOperationBase(o);
+  if (gqlPath && base !== 'mutation' && hasPersistedShape(o)) return 'unknown';
+  return base;
+}
+
+function ofOperationBase(o: Record<string, unknown>): GraphqlKind | null {
   const keys = Object.keys(o).filter((k) => k.toLowerCase() === 'query');
   if (keys.length === 1 && keys[0] === 'query') return typeof o.query === 'string' ? scanDocument(o.query) : 'unknown';
   if (keys.length > 0) {
@@ -113,6 +123,11 @@ function ofOperation(o: Record<string, unknown>): GraphqlKind | null {
   }
   if (isRecord(o.extensions) && Object.hasOwn(o.extensions, 'persistedQuery')) return 'unknown';
   return null;
+}
+
+function hasPersistedShape(o: Record<string, unknown>): boolean {
+  if (Object.hasOwn(o, 'documentId') || Object.hasOwn(o, 'queryId')) return true;
+  return Object.hasOwn(o, 'id') && Object.hasOwn(o, 'variables') && !Object.keys(o).some((k) => k.toLowerCase() === 'query');
 }
 
 function pathIsGraphql(url: string): boolean {
@@ -125,14 +140,14 @@ function pathIsGraphql(url: string): boolean {
   return path.toLowerCase().includes('/graphql');
 }
 
-function ofJson(value: unknown): GraphqlKind | null {
+function ofJson(value: unknown, gqlPath: boolean): GraphqlKind | null {
   if (Array.isArray(value)) {
-    const kinds = value.map((v) => (isRecord(v) ? ofOperation(v) : null));
+    const kinds = value.map((v) => (isRecord(v) ? ofOperation(v, gqlPath) : null));
     if (kinds.length === 0 || kinds.every((k) => k === null)) return null;
     if (kinds.includes('mutation')) return 'mutation';
     return kinds.every((k) => k === 'query') ? 'query' : 'unknown';
   }
-  return isRecord(value) ? ofOperation(value) : null;
+  return isRecord(value) ? ofOperation(value, gqlPath) : null;
 }
 
 // URL 查询串里的 query 参数（键不分大小写）：有的服务端处理 POST 时以它为准，不管请求体里写了什么。
@@ -172,15 +187,21 @@ function graphqlOfBody(body: string | null, contentType: string | null, url: str
         // 看起来是 JSON 却解析不了（例如被截断，或是 `{ a }` 这样的文档）：application/graphql 按文档扫；
         // 其他情况只要提到 "query" 就不能当普通 JSON。
         if (isDoc) return scanDocument(body);
-        return pathIsGraphql(url) || body.includes('"query"') ? 'unknown' : null;
+        if (!pathIsGraphql(url) && !body.includes('"query"')) return null;
+        return MUTATION_WORD.test(body) ? 'mutation' : 'unknown';   // 解析不了（多半是被截断）：原文里有 mutation 这个词就按 mutation
       }
-      const r = ofJson(value);
+      const r = ofJson(value, pathIsGraphql(url));
+      // 重复的 query 键：JSON.parse 只留最后一个，取别的那个的服务端会执行另一份文档，判 unknown（已经是 mutation 的不降级）。
+      if (r !== null && r !== 'mutation' && hasRepeatedQueryKey(body)) return 'unknown';
       if (r !== null) return r;
       return isDoc ? 'unknown' : fallback();   // 合法 JSON 但没有 GraphQL 形状：不会是一份可执行的文档
     }
     return isDoc ? scanDocument(body) : fallback();
   })();
-  if (kind !== 'mutation' && Buffer.byteLength(body, 'utf8') >= MAX_BODY_BYTES && (isDoc || jsonLike)) return 'unknown';
+  if (kind !== 'mutation' && Buffer.byteLength(body, 'utf8') >= MAX_BODY_BYTES) {
+    if (MUTATION_WORD.test(body) && (isDoc || jsonLike || pathIsGraphql(url))) return 'mutation';   // 看得到的部分里有 mutation：不降级
+    if (isDoc || jsonLike) return 'unknown';
+  }
   return kind;
 }
 
@@ -272,11 +293,12 @@ function documentsOf(body: string, isDoc: boolean): string[] | null {
 // 只读模式里唯一放行的写：方法 POST，Content-Type 的 MIME 是 application/json 或 application/graphql，
 // graphqlKind 判成 'query'（批量、subscription、unknown 都不行），并且每个操作的文档去掉注释后含 `{`
 // （挡住 `query builder` 这种当不了操作的文本），JSON 的键和重复键也要合规（见 documentsOf）。
-// url 可选：给了就连 URL 一起看，URL 里有 query 参数（键按解码后比，`;` 分隔、百分号编码的写法都算，键解不开也算）就不放行，失败关闭。
+// 路径要有 graphql 段（R3；不给 url 就不满足）。url：连 URL 一起看，URL 里有 query 参数（键按解码后比，`;` 分隔、百分号编码的写法都算，键解不开也算）就不放行，失败关闭。
 export function isStrictQuery(method: string, body: string | null, contentType: string | null, url = ''): boolean {
   if (method.toUpperCase() !== 'POST' || body === null) return false;
   const mime = (contentType ?? '').split(';')[0]!.trim().toLowerCase();
   if (mime !== 'application/json' && mime !== 'application/graphql') return false;
+  if (!pathIsGraphql(url)) return false;   // R3：挂在别的路径上的 GraphQL 不算严格 query
   if (urlQueryParams(url).length > 0) return false;
   if (graphqlKind(body, contentType, url) !== 'query') return false;
   const docs = documentsOf(body, mime === 'application/graphql');
@@ -295,6 +317,10 @@ function decodePart(v: string): string | null {
 }
 
 function urlQueryParams(url: string): string[] {
+  return urlParamValues(url, 'query');
+}
+
+function urlParamValues(url: string, name: string): string[] {
   const hash = url.indexOf('#');
   const base = hash < 0 ? url : url.slice(0, hash);
   const q = base.indexOf('?');
@@ -305,7 +331,7 @@ function urlQueryParams(url: string): string[] {
     const rawKey = eq < 0 ? item : item.slice(0, eq);
     const rawValue = eq < 0 ? '' : item.slice(eq + 1);
     const key = decodePart(rawKey);
-    if (key !== null && key.toLowerCase() !== 'query') continue;
+    if (key !== null && key.toLowerCase() !== name) continue;
     values.push(decodePart(rawValue) ?? rawValue.replace(/\+/g, ' '));
   }
   return values;
@@ -321,6 +347,42 @@ function looksLikeMutation(value: string): boolean {
 // GET/HEAD 的 URL 里有没有看起来像 mutation 的 query 参数（读法见 urlQueryParams）。多拦只会更严。
 export function isMutationLikeUrl(url: string): boolean {
   return graphqlKind(null, null, url) === 'mutation' || urlQueryParams(url).some(looksLikeMutation);
+}
+
+// R4：GET/HEAD 形式的持久化查询：URL 查询串里有 `extensions` 参数（名不分大小写，`&` 和 `;` 都当分隔），解码后是 JSON 对象，
+// 对象里有 persistedQuery 键（不分大小写）。文档在服务端，看不到是不是 mutation。读不出来的参数不算（别的判断照样管它）。
+function persistedExtensions(url: string): unknown[] {
+  const found: unknown[] = [];
+  for (const v of urlParamValues(url, 'extensions')) {
+    let ext: unknown;
+    try {
+      ext = JSON.parse(v);
+    } catch {
+      continue;
+    }
+    if (isRecord(ext) && Object.keys(ext).some((k) => k.toLowerCase() === 'persistedquery')) found.push(ext);
+  }
+  return found;
+}
+
+export function isPersistedGet(method: string, url: string): boolean {
+  const m = method.toUpperCase();
+  return (m === 'GET' || m === 'HEAD') && persistedExtensions(url).length > 0;
+}
+
+// 能走白名单的 GET 持久化查询：恰好一个 extensions 参数、没有 query 参数、形状和 POST 的持久化查询一样严格（见 persistedHashOf）、
+// 没有重复的键。返回哈希（小写）；其余 null（失败关闭）。URL 的接口匹配由调用方做。
+export function persistedGetHash(url: string): string | null {
+  const values = urlParamValues(url, 'extensions');
+  if (values.length !== 1 || urlQueryParams(url).length > 0) return null;
+  let ext: unknown;
+  try {
+    ext = JSON.parse(values[0]!);
+  } catch {
+    return null;
+  }
+  if (!isRecord(ext) || hasRepeatedKey(values[0]!)) return null;
+  return persistedHashOf({ extensions: ext });
 }
 
 // ---- 组级白名单用的两个检查（M2b） ----
