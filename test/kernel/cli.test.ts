@@ -988,11 +988,21 @@ test('open --record: the second of two identical requests after one click is bus
     try {
       assert.equal(await main(['open', 'http://localhost:5173/', '--record'], io({ env: h.env })), 21);
       await sleep(10);
+      // 批准的答复只在「占实例」之前被认领着：占到实例就用掉了，再来的 open 要重新问（21）。所以要让输家碰上「被认领」，
+      // 赢家必须一直停在启动实例这一步，直到输家已经退出；不能靠时间碰巧重叠。
+      let openGate = (): void => {};
+      const gate = new Promise<void>((resolve) => { openGate = resolve; });
+      const launch = fake.launch.bind(fake);
+      fake.launch = async (...args: Parameters<typeof launch>) => { await gate; return launch(...args); };
       const a = io({ env: h.env }); const b = io({ env: h.env });
-      const codes = await Promise.all([main(['open', 'http://localhost:5173/', '--record'], a), main(['open', 'http://localhost:5173/', '--record'], b)]);
-      assert.deepEqual([...codes].sort(), [0, 2]);
-      const loser = codes[0] === 2 ? a : b;
-      assert.match(loser.errText(), /同一个录制批准正在被另一个 open 使用/);
+      const runs = [main(['open', 'http://localhost:5173/', '--record'], a), main(['open', 'http://localhost:5173/', '--record'], b)]
+        .map((run, i) => run.then((code) => ({ i, code })));
+      const first = await Promise.race(runs);   // 赢家被拦在启动上，先退出的只会是输家
+      assert.equal(first.code, 2);
+      openGate();
+      const second = await runs[1 - first.i]!;
+      assert.equal(second.code, 0);
+      assert.match((first.i === 0 ? a : b).errText(), /同一个录制批准正在被另一个 open 使用/);
     } finally { await kk.stop(); }
   });
 });
