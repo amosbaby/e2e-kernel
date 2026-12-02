@@ -130,7 +130,7 @@ function hasPersistedShape(o: Record<string, unknown>): boolean {
   return Object.hasOwn(o, 'id') && Object.hasOwn(o, 'variables') && !Object.keys(o).some((k) => k.toLowerCase() === 'query');
 }
 
-function pathIsGraphql(url: string): boolean {
+export function pathIsGraphql(url: string): boolean {
   let path: string;
   try {
     path = new URL(url).pathname;

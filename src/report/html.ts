@@ -163,7 +163,7 @@ function declarationsBlock(r: RunResult): string {
   const head = '<div id="declarations"><h3>放行声明</h3>';
   if (list.length === 0) return `${head}<p>无</p></div>`;
   const items = list.map((d) => `<li><code>${page(d.method)} ${pageUrl(d.url)}</code> `
-    + `${d.operation === null ? '这个地址上的所有写（GraphQL mutation 不在内）' : `只放行 operation ${page(d.operation)}`}，`
+    + `${d.operation === null ? '这个地址上的非 GraphQL 写和 GraphQL query（mutation 和判不出类别的 GraphQL 不在内）' : `只放行 operation ${page(d.operation)}`}，`
     + `${escapeHtml(Object.hasOwn(APPROVED_TEXT, d.approved) ? APPROVED_TEXT[d.approved] : '未知')}</li>`);
   return `${head}<ul>${items.join('')}</ul></div>`;
 }
@@ -199,7 +199,7 @@ function denyBlock(r: RunResult): string {
     const allow = Array.isArray(grant.allow) ? grant.allow.filter((a) => a !== null && typeof a === 'object') : [];
     const mode = Object.hasOwn(DENY_MODE_TEXT, grant.mode) ? DENY_MODE_TEXT[grant.mode] : '未知';
     const list = allow.length === 0 ? '' : `<ul>${allow.map((a) => `<li><code>${page(a.method)} ${pageUrl(a.url)}</code> `
-      + `${typeof a.operation === 'string' ? `只放行 operation ${page(a.operation)}` : '这个地址上的所有写（GraphQL mutation 不在内）'}</li>`).join('')}</ul>`;
+      + `${typeof a.operation === 'string' ? `只放行 operation ${page(a.operation)}` : '这个地址上的非 GraphQL 写和 GraphQL query（mutation 和判不出类别的 GraphQL 不在内）'}</li>`).join('')}</ul>`;
     items.push(`<p>人批准打开不允许的域名 ${page(grant.host)}，模式：${escapeHtml(mode!)}${mode === '可写' ? `，放行 ${allow.length} 条写` : ''}</p>${list}`);
   }
   if (typeof start?.borrowDeny === 'string') items.push(`<p>借用了组 ${page(start.borrowDeny)} 的登录，这个组里有不允许的域名（人批准了借用）</p>`);

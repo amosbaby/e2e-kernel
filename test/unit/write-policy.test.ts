@@ -604,3 +604,18 @@ test('R4: an unattributed GET carrying a persisted query is blocked whatever the
   assert.equal(policy.decideUnattributed(getPq(h), { anyReadonly: false, logout: [], denied: false }).reason, null);
   assert.equal(policy.decideUnattributed(req({ method: 'GET', url: `${API}/graphql?extensions=%7B%7D` }), { anyReadonly: true, logout: [], denied: false }).reason, null);
 });
+
+test('R2 on a REST path: an operation-less declaration still covers a body the scanner calls unknown, unless it says mutation or is a subscription', () => {
+  const ctx = ctxOf({ declared: [decl('POST', `${API}/v1/search`, null)] });
+  const at = (body: string | null, o: Partial<RequestInfo> = {}) => req({ method: 'POST', url: `${API}/v1/search`, contentType: JSON_CT, body, ...o });
+  allowedAs(policy.decide(at(j({ query: 'shoes' })), ctx), 'declared');
+  blocked(policy.decide(at(j({ query: 'mutation{x}' })), ctx), 'graphql-mutation');
+  blocked(policy.decide(at(j({ query: 'subscription{x}' })), ctx), 'method');
+  blocked(policy.decide(at('{"query":"{a}","query":"mutation{x}"}'), ctx), 'graphql-mutation');
+  allowedAs(policy.decide(at('{"query":"{a}","query":"shoes"}'), ctx), 'declared');   // 重复键但没有 mutation 这个词
+  // 同一个体发到 graphql 路径：不归这样的声明
+  const gql = ctxOf({ declared: [decl('POST', `${API}/graphql`, null)] });
+  const v = policy.decide(atGql(j({ query: 'shoes' })), gql);
+  assert.equal(v.allowedBy, null);
+  assert.deepEqual(v.decision, BLOCK_JSON);
+});

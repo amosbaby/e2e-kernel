@@ -1,7 +1,7 @@
 import type { Decision, RequestInfo } from '../driver/types.ts';
 import type { Mode } from '../shared/protocol.ts';
 import type { Declaration } from './approval-store.ts';
-import { graphqlKind, isMutationLikeUrl, isPersistedGet, isPersistedOnly, isStrictQuery, looksGraphql, operationsAre, persistedGetHash, persistedHashes } from './graphql.ts';
+import { graphqlKind, isMutationLikeUrl, isPersistedGet, isPersistedOnly, isStrictQuery, looksGraphql, operationsAre, pathIsGraphql, persistedGetHash, persistedHashes } from './graphql.ts';
 import { DECLARABLE_METHODS } from './declarations.ts';
 import { matchEndpoint, parseEndpoint } from './rules.ts';
 import type { Endpoint, PersistedSet } from './rules.ts';
@@ -111,12 +111,14 @@ function logoutHit(list: readonly Endpoint[], req: RequestInfo): boolean {
 const anyMatch = (list: readonly Endpoint[], req: RequestInfo): boolean => list.some((e) => matchEndpoint(e, req.method, req.url));
 
 // 放行声明命中：方法和 URL 命中（URL 按接口写法匹配，带查询串的请求不会命中）；带 operation 的，请求体每一项的 operationName 都要等于它。
-// 不带 operation 的声明只放行「这个地址上的非 GraphQL 写和 GraphQL query」（R2）：graphqlKind 是 mutation、subscription、unknown 的都不归它
-// （截断、重复 query 键、multipart、表单、别的持久化形状、/graphql 上读不到体，都落在 unknown 里）。
+// 不带 operation 的声明只放行「这个地址上的非 GraphQL 写和 GraphQL query」（R2）：graphqlKind 是 mutation、subscription 的都不归它；
+// unknown（截断、重复 query 键、multipart、表单、别的持久化形状、/graphql 上读不到体）在 graphql 路径上也不归它，
+// 在别的路径上只要体的原文没有 `mutation` 这个词就归它（`{"query":"shoes"}` 发到普通搜索接口是普通 REST 写）。
 // 只带哈希的持久化查询不归任何声明（带不带 operation 都一样）。声明读不懂就当没命中（失败关闭）。mutationOnly：只认带 operation 的声明。
 function declaredHit(req: RequestInfo, declared: readonly Declaration[], mutationOnly: boolean): boolean {
   if (isPersistedOnly(req.body)) return false;   // 只带哈希的持久化查询：文档看不到，operationName 是客户端自报的，任何声明都不覆盖
   const kind = graphqlKind(req.body, req.contentType, req.url);
+  const restUnknown = kind === 'unknown' && !pathIsGraphql(req.url) && !/\bmutation\b/.test(req.body ?? '');
   return declared.some((d) => {
     if (mutationOnly && d.operation === null) return false;
     try {
@@ -125,7 +127,7 @@ function declaredHit(req: RequestInfo, declared: readonly Declaration[], mutatio
     } catch {
       return false;
     }
-    return d.operation === null ? kind === null || kind === 'query' : operationsAre(req.body, d.operation);
+    return d.operation === null ? kind === null || kind === 'query' || restUnknown : operationsAre(req.body, d.operation);
   });
 }
 

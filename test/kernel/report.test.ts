@@ -870,7 +870,7 @@ test('the report lists the declarations: method, address, operation or the whole
     { method: 'POST', url: 'http://localhost/<b>x</b>', operation: '<i>' as never, approved: 'other' as never, seq: 1 },
   ] }))), 'declarations');
   assert.ok(html.includes('POST') && html.includes('http://localhost/graphql') && html.includes('operation Save') && html.includes('弹框批准'));
-  assert.ok(html.includes('DELETE') && html.includes('这个地址上的所有写') && html.includes('沿用之前的批准'));
+  assert.ok(html.includes('DELETE') && html.includes('这个地址上的非 GraphQL 写和 GraphQL query') && html.includes('沿用之前的批准'));
   assert.ok(html.includes('未知'), 'an unknown approval value is shown as unknown');
   assert.ok(!html.includes('<b>x</b>') && !html.includes('<i>'), 'escaped');
 });
