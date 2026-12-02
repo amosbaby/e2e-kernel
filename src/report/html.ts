@@ -136,6 +136,23 @@ function writeItem(w: WriteRecord): string {
   return `<li><code>${page(w.method)} ${pageUrl(w.url)}</code> 时间 ${own(w.at)} 状态码 ${own(status)}${by}${gqlCell(w)}${flag}${body}</li>`;
 }
 
+// 放行的写（R22）：默认只列 GraphQL 的条目（graphql 非 null，或 gql 有 operation 名）；其余靠上面的汇总表看，完整列表折进 <details>。
+// 报告也可能从磁盘上读回来：老 result.json 没有 graphql / gql，或形状不对，一律当不是 GraphQL 条目（折起来，不抛错）。
+function isGraphqlEntry(w: WriteRecord): boolean {
+  if (typeof w.graphql === 'string') return true;
+  const g: unknown = w.gql;
+  if (g === null || typeof g !== 'object' || Array.isArray(g)) return false;
+  const names = (g as Record<string, unknown>).names;
+  return Array.isArray(names) && names.length > 0;
+}
+
+function allowedList(allowed: readonly WriteRecord[]): string {
+  const key = allowed.filter(isGraphqlEntry);
+  if (key.length === allowed.length) return `<ul>${allowed.map(writeItem).join('')}</ul>`;
+  const head = key.length === 0 ? '' : `<ul>${key.map(writeItem).join('')}</ul>`;
+  return `${head}<details><summary>全部 ${own(allowed.length)} 条放行的写</summary><ul>${allowed.map(writeItem).join('')}</ul></details>`;
+}
+
 // 汇总表：只有主机名、方法、GraphQL 类型和计数，不带路径和请求体；不含未归属的写。
 function summaryTable(r: RunResult): string {
   const { summary, unattributed } = r.writes;
@@ -154,7 +171,7 @@ function writesSection(r: RunResult): string {
   out += summaryTable(r);
   const cut = r.writes.truncated;   // 老报告没有这个字段
   const cutNote = (shown: number, n: number | undefined): string => (typeof n === 'number' && n > 0 ? `<p>只列最近 ${own(shown)} 条，另有 ${own(n)} 条没有列出（汇总表按全量算）</p>` : '');
-  if (allowed.length > 0) out += `<h3>放行的写</h3>${cutNote(allowed.length, cut?.allowed)}<ul>${allowed.map(writeItem).join('')}</ul>`;
+  if (allowed.length > 0) out += `<h3>放行的写</h3>${cutNote(allowed.length, cut?.allowed)}${allowedList(allowed)}`;
   if (blocked.length > 0) out += `<h3>被拦下的写</h3>${cutNote(blocked.length, cut?.blocked)}<ul>${blocked.map(writeItem).join('')}</ul>`;
   if (unattributed.length > 0) {
     out += '<h3>未归属的写</h3><p>发生在本会话期间、无法确定来自哪个页面，可能属于同时进行的其他会话或人手开的标签页。</p>'

@@ -208,6 +208,53 @@ test('the report shows the writes summary table above the list, and says it leav
   assert.ok(!onlyUnattributed.includes('<table'));
 });
 
+// R22：放行的写默认只列 GraphQL 的条目（graphql 非 null，或 gql 有 operation 名），其余只在汇总表里数；完整列表放进 <details>。
+test('the allowed writes list outside <details> holds only the GraphQL entries; the full list sits inside <details>', () => {
+  const beacons = Array.from({ length: 346 }, (_, i) => write('POST', `http://api.example.com/beacon/${i}`, 204));
+  const gql = [
+    write('POST', 'http://api.example.com/graphql', 200, { graphql: 'mutation', gql: { names: ['SaveItem'], kinds: ['mutation'], hashes8: [], varNames: [] } }),
+    write('POST', 'http://api.example.com/graphql', 200, { graphql: 'query', gql: null }),
+  ];
+  const r = buildResult(input({ writes: [...beacons.slice(0, 100), gql[0]!, ...beacons.slice(100), gql[1]!] }));
+  const w = section(renderReport(r), 'writes');
+  const outside = w.replace(/<details>.*?<\/details>/gs, '');
+  assert.equal(outside.match(/<li>/g)?.length, 2, 'two entries outside the fold');
+  assert.ok(outside.includes('<table id="writes-summary">') && outside.includes('SaveItem'));
+  assert.ok(!outside.includes('/beacon/'), 'no beacon outside the fold');
+  const inside = /<details>.*?<\/details>/s.exec(w)?.[0] ?? '';
+  assert.equal(inside.match(/<li>/g)?.length, 348, 'the whole list is inside');
+  assert.ok(inside.includes('/beacon/345') && inside.includes('/beacon/0'));
+  assert.ok(/<summary>[^<]*348[^<]*<\/summary>/.test(inside), 'the summary line says how many');
+  assert.ok(outside.indexOf('<table') < outside.indexOf('<li>'), 'the summary table still comes first');
+});
+
+test('a gql entry with only operation names counts as a GraphQL entry; a write with neither graphql nor gql (an older result.json) is folded and does not throw', () => {
+  const named = write('POST', 'http://api.example.com/x', 200, { graphql: null, gql: { names: ['Named'], kinds: ['query'], hashes8: [], varNames: [] } });
+  const old = write('POST', 'http://api.example.com/old', 200);
+  delete (old as Partial<WriteRecord>).graphql; delete (old as Partial<WriteRecord>).gql;
+  const bad = write('POST', 'http://api.example.com/bad', 200, { gql: { names: 'x' } as never });
+  const r = buildResult(input({ writes: [named] }));
+  r.writes.allowed = [named, old, bad];   // 模拟从磁盘读回来的老 result.json：没有 graphql / gql，或 gql 形状不对
+  const w = section(renderReport(r), 'writes');
+  const outside = w.replace(/<details>.*?<\/details>/gs, '');
+  assert.equal(outside.match(/<li>/g)?.length, 1);
+  assert.ok(outside.includes('Named') && !outside.includes('/old') && !outside.includes('/bad'));
+});
+
+test('writes folded into <details> are still escaped; blocked and unattributed lists are not folded', () => {
+  const blk = { ...write('POST', 'http://api.example.com/blk', null), decision: 'blocked' as const };
+  const html = renderReport(buildResult(input({
+    writes: [write('POST<b>x</b>', 'http://api.example.com/plain', 200), blk],
+    unattributedWrites: [write('POST', 'http://api.example.com/una', 200)],
+  })));
+  assert.ok(!html.includes('<b>x</b>'));
+  const outside = section(html, 'writes').replace(/<details>.*?<\/details>/gs, '');
+  const inside = /<details>.*?<\/details>/s.exec(section(html, 'writes'))?.[0] ?? '';
+  assert.ok(inside.includes('&lt;b&gt;x&lt;/b&gt;') && !outside.includes('x&lt;/b&gt;'), 'the plain allowed write is inside the fold, escaped');
+  assert.ok(outside.includes('/blk') && outside.includes('/una'));
+  assert.ok(!section(renderReport(buildResult(input({ writes: [blk] }))), 'writes').includes('<details>'));
+});
+
 test('summary host and kind are escaped, and a token-shaped host never shows raw', () => {
   const host = 'Ab1'.repeat(14) + '.example.com';
   const html = renderReport(buildResult(input({ writes: [write('POST', 'http://x.example.com/a', 200, { host: '<i>' + host, graphql: 'unknown' })] })));

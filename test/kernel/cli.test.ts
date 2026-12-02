@@ -2000,3 +2000,141 @@ describe('save-case', () => {
     assert.equal(e.code, 'usage');
   });
 });
+
+// ---- result：在客户端读已脱敏的 result.json，不需要内核（R22） ----
+
+describe('result', () => {
+  const rs = makeTmpHome();
+  after(() => { rs.cleanup(); });
+  const env = rs.env;
+  const jsonOf = (t: TestIo): Record<string, unknown> => JSON.parse(t.outText()) as Record<string, unknown>;
+
+  function resultFor(session: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+    const act = (seq: number, op: Record<string, unknown>, outcome: string): Record<string, unknown> => ({ seq, at: '2026-01-01T00:00:00.000Z', ms: 3, op, outcome });
+    return {
+      schema: 1, kernelVersion: '0.1.0', session, name: 'demo', startedAt: '2026-01-01T00:00:00.000Z', endedAt: '2026-01-01T00:01:00.000Z', closedBy: 'agent',
+      start: { url: 'http://localhost:5173/', viewport: null, touch: false, profile: 'default', borrowed: false, deny: null, borrowDeny: null, readonly: false },
+      verdict: { value: 'pass', because: 'looks fine' }, findings: [{ text: 'a finding' }], notDone: [], superseded: [],
+      tallies: { ok: 1, match: 0, mismatch: 0, failed: 1, notRun: 1 }, consistency: 'conflict', conflicts: ['unresolved-failed', 'unresolved-not-run'],
+      modes: [{ at: '2026-01-01T00:00:00.000Z', host: 'localhost', mode: 'default', reason: 'no-rule', rulesHash: null, pendingRulesHash: null }],
+      actions: [act(1, { op: 'snapshot' }, 'ok'), act(2, { op: 'click', target: '#go' }, 'failed'), act(3, { op: 'click', target: '#next' }, 'not-run')],
+      writes: { allowed: [{ id: 'r1', url: 'http://localhost/a' }], blocked: [], unattributed: [], summary: [{ host: 'localhost', method: 'POST', graphql: null, allowed: 1, blocked: 0 }],
+        blockedSummary: [{ host: 'localhost', method: 'POST', reason: 'method', count: 2, unattributed: false }] },
+      declarations: [{ method: 'POST', url: 'http://localhost/a', operation: null, approved: 'dialog', seq: 1 }],
+      ...over,
+    };
+  }
+  function putRun(session: string, stamp: string, result: Record<string, unknown> | null, name = 'demo'): string {
+    const dir = join(rs.home.runsDir, name, `${stamp}-${session}`);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (result !== null) writeFileSync(join(dir, 'result.json'), `${JSON.stringify(result, null, 2)}\n`);
+    return dir;
+  }
+
+  test('result --brief --json keeps exactly verdict, tallies, failed and not-run actions, blockedSummary, modes, conflicts, runDir and startedAt', async () => {
+    putRun('s-abc123', '20260101-000000', resultFor('s-abc123'));
+    const t = io({ env });
+    assert.equal(await main(['result', 's-abc123', '--brief', '--json'], t), 0, t.errText());
+    const j = jsonOf(t);
+    assert.deepEqual(Object.keys(j).sort(), ['actions', 'conflicts', 'modes', 'runDir', 'startedAt', 'tallies', 'verdict', 'writes']);
+    assert.equal(j.runDir, '20260101-000000-s-abc123');
+    assert.equal(j.startedAt, '2026-01-01T00:00:00.000Z');
+    assert.deepEqual((j.actions as { seq: number }[]).map((a) => a.seq), [2, 3], 'only the failed and the not-run ones');
+    assert.deepEqual(Object.keys(j.writes as object), ['blockedSummary']);
+    assert.deepEqual(j.conflicts, ['unresolved-failed', 'unresolved-not-run']);
+    assert.deepEqual(j.verdict, { value: 'pass', because: 'looks fine' });
+    assert.equal(t.outText().includes('looks fine') && !t.outText().includes('a finding'), true, 'findings and declarations are not in the brief');
+  });
+
+  test('result without --brief --json prints the whole record, plus the run directory name', async () => {
+    putRun('s-abc124', '20260101-000000', resultFor('s-abc124'));
+    const t = io({ env });
+    assert.equal(await main(['result', 's-abc124', '--json'], t), 0, t.errText());
+    const j = jsonOf(t);
+    assert.equal(j.runDir, '20260101-000000-s-abc124');
+    assert.equal((j.actions as unknown[]).length, 3);
+    assert.ok('declarations' in j && 'findings' in j);
+  });
+
+  test('a session id used by two runs gives the newest one, and runDir names that directory', async () => {
+    putRun('s-abc125', '20260101-000000', resultFor('s-abc125', { startedAt: '2026-01-01T00:00:00.000Z', verdict: { value: 'fail' } }));
+    putRun('s-abc125', '20260202-030405', resultFor('s-abc125', { startedAt: '2026-02-02T03:04:05.000Z', verdict: { value: 'pass' } }), 'other-name');
+    const t = io({ env });
+    assert.equal(await main(['result', 's-abc125', '--brief', '--json'], t), 0, t.errText());
+    const j = jsonOf(t);
+    assert.equal(j.runDir, '20260202-030405-s-abc125');
+    assert.equal(j.startedAt, '2026-02-02T03:04:05.000Z');
+    assert.deepEqual(j.verdict, { value: 'pass' });
+  });
+
+  test('the text output starts with the run directory name and startedAt, and lists what the brief keeps', async () => {
+    putRun('s-abc126', '20260101-000000', resultFor('s-abc126'));
+    const t = io({ env });
+    assert.equal(await main(['result', 's-abc126', '--brief'], t), 0, t.errText());
+    const lines = t.outText().split('\n');
+    assert.equal(lines[0], '20260101-000000-s-abc126 开始于 2026-01-01T00:00:00.000Z');
+    const text = t.outText();
+    for (const s of ['结论 pass', '执行失败', '未执行', '#go', '#next', '被拦下的写', 'method', '模式', '矛盾']) assert.ok(text.includes(s), s);
+    const full = io({ env });
+    assert.equal(await main(['result', 's-abc126'], full), 0, full.errText());
+    assert.equal(full.outText().split('\n')[0], lines[0]);
+  });
+
+  test('a session that is not closed yet is a usage error saying close first; an unknown or malformed id is a usage error that does not echo it', async () => {
+    putRun('s-abc127', '20260101-000000', null);
+    const t = io({ env });
+    assert.equal(await main(['result', 's-abc127', '--brief'], t), 2);
+    assert.match(t.errText(), /会话要先 close/);
+    const none = io({ env });
+    assert.equal(await main(['result', 's-abc128'], none), 2);
+    assert.match(none.errText(), /没有这个会话的记录/);
+    for (const bad of [`../${secret}`, `s-${secret}`, 's-ABC123', 's-abc123/../x']) {
+      const b = io({ env });
+      assert.equal(await main(['result', bad, '--json'], b), 2, bad);
+      assert.ok(!(b.outText() + b.errText()).includes(secret), bad);
+    }
+    assert.equal(await main(['result'], io({ env })), 2, 'no session');
+    assert.equal(await main(['result', 's-abc123', 's-abc124'], io({ env })), 2, 'two sessions');
+    assert.equal(await main(['result', 's-abc123', '--bogus'], io({ env })), 2, 'unknown option');
+  });
+
+  test('a result.json that is a symlink, not JSON, or for another session id is refused without echoing its content', async () => {
+    const dir = putRun('s-abc129', '20260101-000000', null);
+    const outside = join(rs.home.root, 'outside.json');
+    writeFileSync(outside, JSON.stringify(resultFor('s-abc129')));
+    symlinkSync(outside, join(dir, 'result.json'));
+    assert.equal(await main(['result', 's-abc129', '--brief'], io({ env })), 2);
+    const dir2 = putRun('s-abc12a', '20260101-000000', null);
+    writeFileSync(join(dir2, 'result.json'), `{ "${secret}": `);
+    const t = io({ env });
+    assert.equal(await main(['result', 's-abc12a'], t), 2);
+    assert.ok(!(t.outText() + t.errText()).includes(secret));
+    putRun('s-abc12b', '20260101-000000', resultFor('s-abc12f'));
+    assert.equal(await main(['result', 's-abc12b'], io({ env })), 2);
+  });
+
+  test('an older record with missing fields still gives a brief with the same keys', async () => {
+    putRun('s-abc12c', '20260101-000000', { schema: 1, session: 's-abc12c', actions: [{ seq: 1, at: 'x', ms: 1, op: { op: 'click' }, outcome: 'failed' }] });
+    const t = io({ env });
+    assert.equal(await main(['result', 's-abc12c', '--brief', '--json'], t), 0, t.errText());
+    const j = jsonOf(t);
+    assert.deepEqual(Object.keys(j).sort(), ['actions', 'conflicts', 'modes', 'runDir', 'startedAt', 'tallies', 'verdict', 'writes']);
+    assert.equal(j.verdict, null); assert.equal(j.startedAt, null); assert.deepEqual(j.modes, []); assert.deepEqual(j.conflicts, []);
+    assert.deepEqual(j.writes, { blockedSummary: [] });
+    const text = io({ env });
+    assert.equal(await main(['result', 's-abc12c', '--brief'], text), 0, text.errText());
+  });
+
+  test('terminal control characters in the record are not printed raw in the text output', async () => {
+    putRun('s-abc12d', '20260101-000000', resultFor('s-abc12d', { verdict: { value: 'fail', because: 'bad\u001b[2Jx' } }));
+    const t = io({ env });
+    assert.equal(await main(['result', 's-abc12d', '--brief'], t), 0, t.errText());
+    assert.ok(!t.outText().includes('\u001b'));
+  });
+
+  test('help lists result, and it is not an MCP tool', async () => {
+    const h = io(); assert.equal(await main(['help'], h), 0);
+    assert.match(h.outText(), /result <会话> \[--brief\] \[--json\]/);
+    assert.match(h.outText(), /工具 open、step、close、run、save_case、status、doctor、rule_list；/);
+  });
+});

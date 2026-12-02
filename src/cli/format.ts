@@ -301,3 +301,43 @@ export function formatError(e: { code: string; message: string; next?: string })
   const line = `错误（${inline(e.code)}）：${block(e.message)}`;
   return e.next === undefined ? line : `${line}\n${block(e.next)}`;
 }
+
+// result 命令的文本输出（简报和整份记录共用，只读下面几个键）。第一行是 run 目录名和开始时间：会话 id 会撞号，让人看得出是哪一场。
+// 内容来自已脱敏的 result.json，但可能是老版本或被改过的：缺的字段跳过，每个值过一遍控制字符改写。
+function isRec(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function recs(v: unknown): Record<string, unknown>[] {
+  return Array.isArray(v) ? v.filter(isRec) : [];
+}
+
+export function formatResult(r: Record<string, unknown>): string {
+  const out = [`${inline(r.runDir)} 开始于 ${r.startedAt === null || r.startedAt === undefined ? '未知' : inline(r.startedAt)}`];
+  const v = r.verdict;
+  if (isRec(v)) out.push(`结论 ${inline(v.value)}${v.because === undefined ? '' : `：${firstLine(String(v.because))}`}`);
+  else out.push('结论 未写入');
+  const t = r.tallies;
+  if (isRec(t)) out.push(tallyText(t as unknown as Tallies));
+  const actions = recs(r.actions).filter((a) => a.outcome === 'failed' || a.outcome === 'not-run');
+  for (const a of actions) {
+    const op = isRec(a.op) ? inline(a.op.op) : '?';
+    const given = isRec(a.target) ? a.target.given : isRec(a.op) ? a.op.target : undefined;
+    const target = typeof given === 'string' ? ` ${inline(given)}` : '';
+    const error = typeof a.error === 'string' ? ` ${firstLine(a.error)}` : '';
+    out.push(`序号${inline(a.seq)} ${op}${target} ${a.outcome === 'failed' ? OUTCOME_TEXT.failed : OUTCOME_TEXT['not-run']}${error}`);
+  }
+  const w = isRec(r.writes) ? recs(r.writes.blockedSummary) : [];
+  if (w.length > 0) {
+    out.push('被拦下的写：');
+    for (const e of w) out.push(`  ${inline(e.host)} ${inline(e.method)} ${inline(e.reason)} ${inline(e.count)} 条${e.unattributed === true ? '（未归属）' : ''}`);
+  }
+  const modes = recs(r.modes);
+  if (modes.length > 0) {
+    out.push('模式：');
+    for (const m of modes) out.push(`  ${inline(m.at)} ${inline(m.host)} ${inline(m.mode)}（${inline(m.reason)}）`);
+  }
+  const conflicts = Array.isArray(r.conflicts) ? r.conflicts : [];
+  if (conflicts.length > 0) out.push(`结论与记录有矛盾：${conflicts.map(conflictText).join('；')}`);
+  return out.join('\n');
+}

@@ -19,7 +19,8 @@ import { isObject } from '../shared/validate.ts';
 import { kernelVersion } from '../shared/version.ts';
 import { closeSession, doctorChecks, kernelStatus, listRules, makeSend, openSession, realClock, redactError, runCaseFile, saveCase, stepOps } from './commands.ts';
 import type { CommandOutcome } from './commands.ts';
-import { formatChecks, formatClose, formatError, formatOpen, formatRuleDiff, formatRuleList, formatRun, formatSaveCase, formatStatus, formatStep } from './format.ts';
+import { formatChecks, formatClose, formatError, formatOpen, formatResult, formatRuleDiff, formatRuleList, formatRun, formatSaveCase, formatStatus, formatStep } from './format.ts';
+import { sessionResult } from './result-cmd.ts';
 import type { RuleDiffResult, RunResult, SaveCaseResult } from './format.ts';
 
 // e2k 命令行（设计 5.9）。只做校验和转发：参数先用和内核同一套 validateParams 校验，再经 socket 发给内核。
@@ -79,6 +80,7 @@ function helpText(selfCmd: string): string {
     '  save-case <会话> --out <文件> [--steps <JSON>] [--json]    从已 close 的会话记录导出可重放的用例（不需要内核）',
     '                                          --out 必填、.json 结尾、文件已存在就拒绝（不覆盖）、不能放在状态目录里；--steps 如 [3,4,7]：只导出这些序号（可含 eval，写成跳过项），',
     '                                          不给就留成功的动作和执行了的断言；不能重放的步骤（eval、没有稳定选择器的引用、含脱敏内容）写成跳过项',
+    '  result <会话> [--brief] [--json]       读已 close 的会话的 result.json（不需要内核）；第一行是记录目录名和开始时间（会话 id 会撞号，取最新的一场）；--brief 只留结论、统计、执行失败和未执行的操作、被拦下的写的汇总、模式时间线和结论与记录的矛盾',
     '  run <用例文件> [--name <名字>] [--json]    重放 save-case 导出的用例：open、每批最多 50 步的 step、close（要内核在跑）',
     '                                          结论由重放结果定：有失败或未执行、有不符是 fail；有不能重放的步骤是 undetermined；都相符是 pass；原会话里 agent 的结论照带，但标成未判定',
     '                                          --name 给新会话起名（缺省用用例里的名字）；批准过的放行声明（同一组、同一页面主机）会被记住、不再问，没批准过的和不允许的域名要人在弹框里批准，不允许的域名每次运行都要（21：每 2 秒重试，同一个请求等满 120 秒才退出 21；开了会话之后以 21 退出时，前面的批次已执行，别不看报告就原样重跑）',
@@ -374,6 +376,14 @@ async function saveCaseCmd(ctx: Ctx, args: string[]): Promise<number> {
   return settle<SaveCaseResult>(ctx, outcome, formatSaveCase);
 }
 
+// result：读已 close 的会话的记录。出错一律是 usage（会话 id 不对、没有记录、还没 close、记录读不了），不回显给定的值。
+async function resultCmd(ctx: Ctx, args: string[]): Promise<number> {
+  const p = parse(ctx, args, { ...JSON_OPTION, brief: { type: 'boolean' } });
+  const [session] = positionals(ctx, p, 1, '<会话>');
+  print(ctx, sessionResult(resolveHome(ctx.io.env), session, p.values.brief === true), formatResult);
+  return ExitCode.OK;
+}
+
 // run：读用例文件、重放。等人批准的提示走标准错误（--json 时标准输出只有结果）。
 async function runCmd(ctx: Ctx, args: string[]): Promise<number> {
   const p = parse(ctx, args, { ...JSON_OPTION, name: { type: 'string' } });
@@ -405,6 +415,7 @@ async function run(ctx: Ctx, argv: string[]): Promise<number> {
     case 'close': return close(ctx, rest);
     case 'login': return login(ctx, rest);
     case 'save-case': return saveCaseCmd(ctx, rest);
+    case 'result': return resultCmd(ctx, rest);
     case 'run': return runCmd(ctx, rest);
     case 'mcp':
       positionals(ctx, parse(ctx, rest, {}), 0, '无');
