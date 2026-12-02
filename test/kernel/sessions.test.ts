@@ -3572,6 +3572,16 @@ test('a headless kernel refuses login with needs-human (22): no window is opened
   await normal.sm.loginEnd(await normal.sm.loginBegin({ url: 'http://localhost:5173/' }));   // 不是无头：照常
 });
 
+test('a headless kernel writes driver.headless true into result.json and the report says 无头：是; a normal kernel writes false', async () => {
+  for (const headless of [true, false]) {
+    const { sm } = setup(headless ? { headless: true } : {});
+    const opened = await sm.open({ url: 'http://localhost:5173/' });
+    const closed = await sm.close({ session: opened.session });
+    assert.equal(readResult(closed.runDir).driver.headless, headless);
+    assert.match(readFileSync(join(closed.runDir, 'report.html'), 'utf8'), headless ? /无头：是/ : /无头：否/);
+  }
+});
+
 test('a login on an unlisted host with no dialog available is needs-human (22): the window is never opened and nothing is stored', async () => {
   const { sm, fake, store } = setupGate(noDialog, null, undefined, true);
   for (let i = 0; i < 3; i++) await assert.rejects(sm.loginBegin({ url: NEW_URL }), (e: E2kError) => e.code === 'needs-human' && /弹不出确认框：内核以 --no-dialogs 启动/.test(e.message) && e.next === '在有桌面的终端里起内核');

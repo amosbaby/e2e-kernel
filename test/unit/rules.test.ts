@@ -745,7 +745,7 @@ describe('pending summary', () => {
     assert.ok(firstTightening > lastRelaxing, lines.join('\n'));
     assert.equal(lines.length, 9);
     for (const l of ['- 登出 admin：https://admin.example.com/logout', '~ 身份探针 admin', '+ 顶层登录主机：idp.example.org', '~ 主机 extra.example.com 从组 default 移到组 admin',
-      '- 规则 old.example.com（只读）', '+ 规则 carve.example.com（默认）', '- 登录主机 admin：sso.example.org', '~ 规则 keep.example.com：默认→只读', '+ 规则 new.example.com（只读）']) {
+      '- 规则 old.example.com（只读）', '+ 规则 carve.example.com（默认，放宽：原为 只读）', '- 登录主机 admin：sso.example.org', '~ 规则 keep.example.com：默认→只读', '+ 规则 new.example.com（只读）']) {
       assert.ok(lines.includes(l), l);
     }
   });
@@ -1099,7 +1099,46 @@ describe('a rule that relaxes a stored deny host choice is listed as a relaxatio
     chooseNow(store, 'a.example.com', 'deny');
     f.text = JSON.stringify({ version: 1, rules: [{ match: '*.example.com', mode: 'readonly' }, { match: 'a.example.com', mode: 'default' }] });
     m.refresh();
-    assert.deepEqual(m.pending()?.summary, ['+ 规则 a.example.com（默认）']);
+    assert.deepEqual(m.pending()?.summary, ['+ 规则 a.example.com（默认，放宽：原为 只读）']);
+  });
+});
+
+describe('a new rule that is looser than what the approved rules say for its hosts says so', () => {
+  function summary(base: { match: string; mode: string }[], next: { match: string; mode: string }[], hostModes: Record<string, string> = {}): string[] {
+    const { f, io } = fakeIo(rulesFile(base));
+    const store = newStore();
+    const m = resolverOf(io, store);
+    approveNow(m);
+    for (const [h, mode] of Object.entries(hostModes)) chooseNow(store, h, mode as 'deny');
+    f.text = rulesFile(next);
+    m.refresh();
+    return m.pending()?.summary ?? [];
+  }
+
+  test('a readonly rule inside an approved deny wildcard is a relaxation, in the relaxing part, with the old mode named', () => {
+    assert.deepEqual(summary([{ match: '*.example.com', mode: 'deny' }], [{ match: '*.example.com', mode: 'deny' }, { match: 'app.example.com', mode: 'readonly' }]),
+      ['+ 规则 app.example.com（只读，放宽：原为 不允许）']);
+  });
+
+  test('the relaxing line comes before the tightening ones; a wildcard rule is judged on the hosts under it', () => {
+    const lines = summary([{ match: '*.example.com', mode: 'deny' }], [{ match: '*.example.com', mode: 'deny' }, { match: 'x.example.org', mode: 'deny' }, { match: '*.sub.example.com', mode: 'default' }]);
+    assert.deepEqual(lines, ['+ 规则 *.sub.example.com（默认，放宽：原为 不允许）', '+ 规则 x.example.org（不允许）']);
+  });
+
+  test('a new rule that is not looser than the old mode of its hosts keeps its plain line', () => {
+    assert.deepEqual(summary([{ match: '*.example.com', mode: 'readonly' }], [{ match: '*.example.com', mode: 'readonly' }, { match: 'app.example.com', mode: 'deny' }]), ['+ 规则 app.example.com（不允许）']);
+    assert.deepEqual(summary([{ match: '*.example.com', mode: 'readonly' }], [{ match: '*.example.com', mode: 'readonly' }, { match: 'app.example.com', mode: 'readonly' }]), ['+ 规则 app.example.com（只读）']);
+    assert.deepEqual(summary([{ match: 'other.example.org', mode: 'default' }], [{ match: 'other.example.org', mode: 'default' }, { match: 'app.example.com', mode: 'default' }]), ['+ 规则 app.example.com（默认）']);
+  });
+
+  test('a stored read-only login choice that a new rule loosens gets the same line format as a deny one', () => {
+    const lines = summary([{ match: 'other.example.org', mode: 'default' }], [{ match: 'other.example.org', mode: 'default' }, { match: 'app.example.com', mode: 'default' }], { 'app.example.com': 'readonly' });
+    assert.ok(lines.includes('~ 登录时选的只读 app.example.com → 默认（规则 app.example.com）'), lines.join('\n'));
+  });
+
+  test('a stored read-only choice is not listed when the new rule is as strict, stricter, or the approved rules already cover the host', () => {
+    assert.deepEqual(summary([{ match: 'other.example.org', mode: 'default' }], [{ match: 'other.example.org', mode: 'default' }, { match: 'app.example.com', mode: 'readonly' }], { 'app.example.com': 'readonly' }), ['+ 规则 app.example.com（只读）']);
+    assert.deepEqual(summary([{ match: 'other.example.org', mode: 'default' }], [{ match: 'other.example.org', mode: 'default' }, { match: 'app.example.com', mode: 'deny' }], { 'app.example.com': 'readonly' }), ['+ 规则 app.example.com（不允许）']);
   });
 });
 

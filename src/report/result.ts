@@ -18,7 +18,7 @@ export interface RunInput {
   // borrowed：借用了别的组的登录（没给就是 false）；deny：open 时人批准的不允许的域名授权（没有或没给是 null）；
   // borrowDeny：借用授权覆盖的组名（借的组里有不允许的域名、人批准了借用；没有或没给是 null）。
   start: { url: string; viewport: Viewport | null; touch: boolean; profile: string; borrowed?: boolean; deny?: DenyGrantRecord | null; borrowDeny?: string | null; record?: RecordRecord | null };
-  driver: { name: string; capabilities: Capabilities; browser?: BrowserInfo };   // browser：驱动实际用的浏览器（假驱动没有）
+  driver: { name: string; capabilities: Capabilities; browser?: BrowserInfo; headless?: boolean };   // browser：驱动实际用的浏览器（假驱动没有）；headless：内核以 --headless 启动（没给是 false）
   actions: ActionRecord[]; writes: WriteRecord[]; unattributedWrites: WriteRecord[];
   hosts: { host: string; mode: Mode }[]; webSockets: number;
   verdict: Verdict | null; findings: Finding[]; notDone: string[];
@@ -64,7 +64,7 @@ export interface BlockedSummaryRow { host: string; method: string; reason: Block
 
 export interface RunResult {
   schema: 1; kernelVersion: string; session: string; name: string; startedAt: string; endedAt: string; closedBy: ClosedBy;
-  start: Omit<RunInput['start'], 'borrowed' | 'deny' | 'borrowDeny' | 'record'> & { borrowed: boolean; deny: DenyGrantRecord | null; borrowDeny: string | null; record: RecordRecord | null; readonly: boolean }; driver: RunInput['driver']; hosts: RunInput['hosts'];
+  start: Omit<RunInput['start'], 'borrowed' | 'deny' | 'borrowDeny' | 'record'> & { borrowed: boolean; deny: DenyGrantRecord | null; borrowDeny: string | null; record: RecordRecord | null; readonly: boolean }; driver: Omit<RunInput['driver'], 'headless'> & { headless: boolean }; hosts: RunInput['hosts'];
   modes: ModeChange[]; rules: RunInput['rules'];
   verdict: Verdict | null; findings: Finding[]; notDone: string[]; superseded: SupersededEntry[];
   declarations: DeclarationRecord[];
@@ -225,7 +225,7 @@ export function buildResult(input: RunInput): RunResult {
       record: input.start.record === undefined || input.start.record === null ? null
         : { ...input.start.record, warnings: [...input.start.record.warnings], ...(input.start.record.stopped === undefined ? {} : { stopped: { ...input.start.record.stopped } }) },
     },
-    driver: { name: input.driver.name, capabilities: { ...input.driver.capabilities }, ...(input.driver.browser === undefined ? {} : { browser: { ...input.driver.browser } }) },
+    driver: { name: input.driver.name, capabilities: { ...input.driver.capabilities }, ...(input.driver.browser === undefined ? {} : { browser: { ...input.driver.browser } }), headless: input.driver.headless === true },
     hosts: input.hosts.map((h) => ({ ...h })),
     modes: input.modes.map((m) => ({ ...m })),
     rules: { ...input.rules },

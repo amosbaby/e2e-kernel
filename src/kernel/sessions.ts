@@ -41,6 +41,7 @@ export interface SessionDeps {
   focus: FocusKeeper;   // 开会话、step 里新开页之后把前台还给用户的应用；测试传 noFocus 或假的，绝不真的切换前台
   focusTiming?: Partial<FocusTiming>;   // step 之后后台还前台的时间参数；缺省见 DEFAULT_FOCUS_TIMING。测试注入手动时钟，不靠真的等
   identityProbeMs?: number;   // 身份探针整体的时限（毫秒），缺省 IDENTITY_PROBE_MS；超时按不符处理。测试用来把「永远不落定」缩短
+  recordHoldMs?: number;   // 导航离开默认模式前等录制停下的时限（毫秒），缺省 RECORD_HOLD_MS；超时就中止这次导航。测试用来把「停不下来」缩短
 }
 
 // step 结束后「把前台还给用户的应用」在后台做：弹窗事件、浏览器抢前台都可能比 step 返回晚（实测，docs/m0-findings.md §7.4）。
@@ -112,6 +113,7 @@ interface Session {
   refusedSteps: number;                      // step 因会话状态在执行任何操作之前被拒（22）的次数：冻结、身份不符、身份没能确认、页面主机变成没授权的不允许；放行声明的批准流程（21、拒绝、22）不算；收尾时写进报告，结论为 pass 时它大于 0 就是冲突
   deniedCount: number;                       // 被拦的不允许的域名的顶层导航次数（也进 crossNotices 的提示；step 的「只读模式」提示不算它们）；收尾时写进报告的 deniedNavigations
   readonly crossNotices: Set<string>;
+  readonly recordNotices: Set<string>;       // 还没在 step 的 notices 里提示过的录制提示（停录超时、导航被中止），提示一次就清掉
   readonly refused: Refused;                 // 每页上被拦下的跨组导航的地址（去掉 #），见 MAX_REFUSED
   frozen: Freeze | null;                     // 经重定向进了别的组的域名：整个会话冻结
   readonly page: Page;                       // 会话的主页面，操作只作用在它上面
@@ -195,7 +197,8 @@ interface InstanceSlot {
 // 录制的两个时限：开始时（ego lite 上 screencast 要 2 到 8 秒）和收尾时（停 trace 要打 zip）。超时只记警告，会话照常继续或收尾。
 const RECORD_START_MS = 30_000;
 const RECORD_STOP_MS = 30_000;
-const RECORD_HOLD_MS = 10_000;   // 页面要去非默认模式的主机时，导航最多等录制停下这么久（停得慢就不等了，录制照常在后台停）
+const RECORD_HOLD_MS = 10_000;   // 页面要去非默认模式的主机时，导航最多等录制停下这么久；超时就中止这次导航（失败关闭：不让那个主机的内容进还在录的视频和 trace），录制照常在后台停
+const RECORD_HOLD_TIMEOUT_NOTICE = '停录超时，导航被中止';
 const RECORD_DEFAULT_SIZE: Viewport = { width: 1280, height: 720 };   // 同驱动的默认视口：open 没给 --viewport 时视频画面的大小
 
 const KNOWN_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
@@ -719,6 +722,8 @@ export class SessionManager {
       if (writesBlocked - crossBlocked - deniedBlocked > 0) notices.push(`本批被拦 ${writesBlocked - crossBlocked - deniedBlocked} 条写（只读模式），详见报告`);
       notices.push(...s.crossNotices);   // 还没提示过的跨组导航（含两次 step 之间发生的），提示一次就清掉
       s.crossNotices.clear();
+      notices.push(...s.recordNotices);
+      s.recordNotices.clear();
       const rules = this.deps.modes.state();
       if (rules.error !== null) notices.push('规则文件有错：已开的会话按旧规则继续，新的 open 会被拒绝');
       if (rules.pending !== null) notices.push('规则文件有未批准的改动（只有新增或改严（只读、不允许）的规则条目已先生效，其余改动要等批准）');
@@ -1484,7 +1489,7 @@ export class SessionManager {
       const s: Session = {
         id: o.id, name: o.name, nameDir: o.nameDir, dirName: o.dirName, runDir: o.runDir, startedAt: o.startedAt, instance,
         start: { url: p.url, viewport: p.viewport ?? null, touch: p.touch === true, profile: o.profile, borrowed: o.borrowed },
-        group: o.group, crossCount: 0, refusedSteps: 0, deniedCount: 0, crossNotices: new Set(), refused: new Map(), frozen: null, declared: [], grant: o.grant, denyAllow: [], denyWriteKeys: new Set(),
+        group: o.group, crossCount: 0, refusedSteps: 0, deniedCount: 0, crossNotices: new Set(), recordNotices: new Set(), refused: new Map(), frozen: null, declared: [], grant: o.grant, denyAllow: [], denyWriteKeys: new Set(),
         page, pages: new Map([[page.id, page]]), recorder: new Recorder(),
         record: o.record === null ? null : { level: o.record, video: null, trace: null, warnings: [] }, traceClaimed: o.record === 'trace', recordStopping: null,
         forced: o.forced, topHost: o.host, pendingHosts: new Set(), lastWall: null,
@@ -1589,7 +1594,7 @@ export class SessionManager {
       result = buildResult({
         kernelVersion: this.deps.kernelVersion, session: s.id, name: s.name, startedAt: s.startedAt, endedAt, closedBy,
         start: { ...s.start, deny: this.denyRecord(s), borrowDeny: s.grant.borrowGroup, record: s.record === null ? null : copyRecord(s.record) },
-        deniedNavigations: s.deniedCount, refusedSteps: s.refusedSteps, driver: { name: this.deps.driver.name, capabilities: this.deps.driver.capabilities, ...(this.deps.driver.browser === undefined ? {} : { browser: this.deps.driver.browser }) },
+        deniedNavigations: s.deniedCount, refusedSteps: s.refusedSteps, driver: { name: this.deps.driver.name, capabilities: this.deps.driver.capabilities, ...(this.deps.driver.browser === undefined ? {} : { browser: this.deps.driver.browser }), headless: this.deps.headless === true },
         actions: s.recorder.actions, writes: s.recorder.writes, unattributedWrites: this.unattributedDuring(s.startedAt, endedAt), hosts: s.recorder.hosts, webSockets,
         verdict: p?.verdict ?? null, findings: p?.findings ?? [], notDone: p?.notDone ?? [], superseded: p?.superseded ?? [], declarations: this.declarationRecords(s),
         modes: s.recorder.modes, rules: this.rulesInForce(), blocked: s.lastWall, forced: s.forced,
@@ -1637,14 +1642,22 @@ export class SessionManager {
   }
 
   // onRequest 里用：这个放行的请求属于哪个录制的会话。归得到会话的页就是那个会话；归不到的（弹窗的第一个导航之类）只有 trace 独占的实例上才确定是录制会话的页。
-  private haltOnLeaving(req: RequestInfo, inst: Instance, attempted: boolean): Promise<void> | null {
+  private haltOnLeaving(req: RequestInfo, inst: Instance, attempted: boolean): { hold: Promise<void>; sessions: Session[] } | null {
     const recording = [...this.sessions.values()].filter((x) => x.record !== null && x.instance === inst);
     if (recording.length === 0) return null;
     const owner = req.pageId === null ? undefined : this.sessionOfPage(req.pageId);
     const targets = owner === undefined ? recording.filter((x) => x.traceClaimed) : recording.filter((x) => x === owner);
     const extra = [httpHostOrNull(req.topUrl), req.isNavigation && req.topFrame ? httpHostOrNull(req.url) : null].filter((h): h is string => h !== null);
-    const holds = targets.map((x) => this.haltRecordingIfLeft(x, extra, attempted)).filter((p): p is Promise<void> => p !== null);
-    return holds.length === 0 ? null : Promise.all(holds).then(() => undefined);
+    const halted = targets.flatMap((x) => { const p = this.haltRecordingIfLeft(x, extra, attempted); return p === null ? [] : [{ x, p }]; });
+    return halted.length === 0 ? null : { hold: Promise.all(halted.map((h) => h.p)).then(() => undefined), sessions: halted.map((h) => h.x) };
+  }
+
+  // 等停录超时：这次导航不放行（失败关闭），警告和提示各记一次；警告进报告，提示在下一次 step 的 notices 里。
+  private recordHoldTimedOut(sessions: Session[]): void {
+    for (const x of sessions) {
+      if (x.record !== null && !x.record.warnings.includes(RECORD_HOLD_TIMEOUT_NOTICE)) x.record.warnings.push(RECORD_HOLD_TIMEOUT_NOTICE);
+      x.recordNotices.add(RECORD_HOLD_TIMEOUT_NOTICE);
+    }
   }
 
   // 录制（open --record）。开始：视频（只主页面）和 trace（level 为 trace 时）；任何一步出错只记警告，会话照常。
@@ -1812,9 +1825,18 @@ export class SessionManager {
     try {
       const decision = this.decideRequest(req, inst);
       // 放行的请求会把页面带到非默认模式的主机上：先让录制停下（最多等 RECORD_HOLD_MS），那个主机的内容就不会进视频和 trace。
+      // 等不到（超时，或停录本身出错）就中止这次导航：goto 触发的动作失败，click 触发的动作已完成，靠 notices 和 record.warnings 让人看到。
       if (decision.action === 'continue') {
-        const hold = this.haltOnLeaving(req, inst, false);
-        return hold === null ? decision : within(hold, RECORD_HOLD_MS).then(() => decision, () => decision);
+        const held = this.haltOnLeaving(req, inst, false);
+        if (held === null) return decision;
+        return within(held.hold, this.deps.recordHoldMs ?? RECORD_HOLD_MS).then(
+          () => decision,
+          (e: unknown): Decision => {
+            if (e instanceof DriverError && e.kind === 'timeout') this.recordHoldTimedOut(held.sessions);
+            else this.logFailure(null, '等录制停下', e);
+            return { action: 'abort' };
+          },
+        );
       }
       // 被拦下的顶层导航里，去不允许的域名的也停录（页面没离开，但试图去了那里：这样的会话不再录；不用等，导航本来就被拦了）。
       const target = req.isNavigation && req.topFrame ? httpHostOrNull(req.url) : null;

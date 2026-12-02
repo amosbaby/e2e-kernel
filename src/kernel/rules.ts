@@ -528,9 +528,18 @@ function diffGroup(old: Group | null, now: Group, relax: string[], tighten: stri
   if (!sameIdentity(old?.identity ?? null, now.identity)) relax.push(`~ 身份探针 ${g}`);
 }
 
+// 已批准的规则 a 对一条新规则 match 覆盖的主机说的模式：精确写法看那个主机，通配写法看它底下的一个代表主机；a 没有规则命中是 null。
+function oldModeUnder(a: Rules, match: string): RuleMode | null {
+  try {
+    return matchRule(a.rules, match.startsWith('*.') ? `wildcard-probe.${match.slice(2)}` : match)?.mode ?? null;
+  } catch {
+    return null;
+  }
+}
+
 // 规则 b 相对 a 的完整差异（不截断）：放宽的在前，收紧的在后。a 是已批准的，b 是待批的。
-// hostModes 是批准记录里登录时选的模式：选了「不允许」的主机，若 a 没有规则命中它（所以 deny 在生效）、b 有规则命中且模式比 deny 松，
-// 这条规则等于把人选的「不允许」放宽了：每个受影响的主机在放宽段多一行。
+// hostModes 是批准记录里登录时选的模式：选了「只读」或「不允许」的主机，若 a 没有规则命中它（所以选的模式在生效）、b 有规则命中且模式比选的松，
+// 这条规则等于把人选的模式放宽了：每个受影响的主机在放宽段多一行。
 export function diffRules(a: Rules, b: Rules, hostModes: Readonly<Record<string, string>> = {}): string[] {
   const relax: string[] = [];
   const tighten: string[] = [];
@@ -558,18 +567,22 @@ export function diffRules(a: Rules, b: Rules, hostModes: Readonly<Record<string,
   const bRules = new Map(b.rules.map((r) => [r.match, r.mode]));
   for (const [match, mode] of bRules) {
     const was = aRules.get(match);
-    if (was === undefined) (STRICTNESS[mode] > 0 ? tighten : relax).push(`+ 规则 ${match}（${MODE_TEXT[mode]}）`);
+    if (was === undefined) {
+      const old = oldModeUnder(a, match);   // 已批准的规则对这条新规则覆盖的主机说的模式；新规则比它宽松就是放宽，要写明
+      if (old !== null && STRICTNESS[mode] < STRICTNESS[old]) relax.push(`+ 规则 ${match}（${MODE_TEXT[mode]}，放宽：原为 ${MODE_TEXT[old]}）`);
+      else (STRICTNESS[mode] > 0 ? tighten : relax).push(`+ 规则 ${match}（${MODE_TEXT[mode]}）`);
+    }
     else if (was !== mode) (STRICTNESS[mode] > STRICTNESS[was] ? tighten : relax).push(`~ 规则 ${match}：${MODE_TEXT[was]}→${MODE_TEXT[mode]}`);
   }
   for (const [match, mode] of aRules) {
     if (!bRules.has(match)) (STRICTNESS[mode] > 0 ? relax : tighten).push(`- 规则 ${match}（${MODE_TEXT[mode]}）`);
   }
   for (const [host, chosen] of Object.entries(hostModes)) {
-    if (chosen !== 'deny') continue;
+    if (!Object.hasOwn(STRICTNESS, chosen) || STRICTNESS[chosen as RuleMode] === 0) continue;   // 选的是默认：没有什么可放宽的
     try {
       if (matchRule(a.rules, host) !== null) continue;   // 已批准的规则已经盖住了这个选择，规则行自己会分类
       const hit = matchRule(b.rules, host);
-      if (hit !== null && STRICTNESS[hit.mode] < STRICTNESS.deny) relax.push(`~ 登录时选的不允许 ${host} → ${MODE_TEXT[hit.mode]}（规则 ${hit.match}）`);
+      if (hit !== null && STRICTNESS[hit.mode] < STRICTNESS[chosen as RuleMode]) relax.push(`~ 登录时选的${MODE_TEXT[chosen as RuleMode]} ${host} → ${MODE_TEXT[hit.mode]}（规则 ${hit.match}）`);
     } catch {
       // 记录里的主机不合格：不参与
     }

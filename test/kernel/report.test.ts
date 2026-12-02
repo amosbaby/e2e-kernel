@@ -7,7 +7,7 @@ import type { Capabilities } from '../../src/driver/types.ts';
 import type { ActionRecord, ModeChange, WriteRecord } from '../../src/kernel/recorder.ts';
 import { renderReport } from '../../src/report/html.ts';
 import { MAX_REPORT_WRITES, buildResult } from '../../src/report/result.ts';
-import type { RunInput } from '../../src/report/result.ts';
+import type { RunInput, RunResult } from '../../src/report/result.ts';
 import { RUN_DIR_RE, pruneRuns, runDirName, writeRun } from '../../src/report/store.ts';
 import type { Op } from '../../src/shared/ops.ts';
 import { E2kError } from '../../src/shared/errors.ts';
@@ -351,7 +351,7 @@ test('no key anywhere in buildResult output is a sensitive key', () => {
   };
   collect(r);
   for (const k of ['superseded', 'by', 'conflicts', 'failedOp', 'failedTarget', 'byOp', 'byTarget', 'byReadOnly', 'summary', 'host', 'graphql', 'bodyOmitted', 'allowed', 'blocked', 'label', 'format', 'mask', 'idle',
-    'modes', 'rules', 'hash', 'count', 'mode', 'reason', 'rulesHash', 'pendingHash', 'pendingRulesHash', 'readonly', 'blockedSummary', 'unattributed', 'profile', 'borrowed', 'allowedBy', 'declarations', 'operation', 'approved', 'identity', 'group', 'checks', 'skipped', 'mismatch', 'frozen', 'refusedSteps']) assert.ok(keys.has(k), k);
+    'modes', 'rules', 'hash', 'count', 'mode', 'reason', 'rulesHash', 'pendingHash', 'pendingRulesHash', 'readonly', 'blockedSummary', 'unattributed', 'profile', 'borrowed', 'allowedBy', 'declarations', 'operation', 'approved', 'identity', 'group', 'checks', 'skipped', 'mismatch', 'frozen', 'refusedSteps', 'headless']) assert.ok(keys.has(k), k);
   assert.ok(Array.isArray(r.conflicts));
 });
 
@@ -1107,4 +1107,16 @@ test('the report lists only the latest MAX_REPORT_WRITES allowed and blocked wri
   const small = buildResult(input({ writes: [write('POST', 'http://api.example.com/x', 200)] }));
   assert.deepEqual(small.writes.truncated, { allowed: 0, blocked: 0 });
   assert.ok(!renderReport(small).includes('没有列出'));
+});
+
+test('the environment says whether the kernel was headless; result.json carries driver.headless (false unless the kernel said so); an old result without it prints no line', () => {
+  const env = (headless?: boolean): string => section(renderReport(buildResult(input({ driver: { ...driverWith(), ...(headless === undefined ? {} : { headless }) } }))), 'env');
+  assert.match(env(true), /id="env-headless">无头：是/);
+  assert.match(env(false), /id="env-headless">无头：否/);
+  assert.match(env(), /id="env-headless">无头：否/);
+  assert.equal(buildResult(input({ driver: { ...driverWith(), headless: true } })).driver.headless, true);
+  assert.equal(buildResult(input()).driver.headless, false);
+  const old = buildResult(input());
+  const legacy = { ...old, driver: { name: old.driver.name, capabilities: old.driver.capabilities } } as unknown as RunResult;
+  assert.doesNotMatch(section(renderReport(legacy), 'env'), /env-headless/);
 });

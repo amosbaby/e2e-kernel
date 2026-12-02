@@ -11,11 +11,12 @@ import type { AssertKind, Target, Viewport, WaitCond } from '../../src/shared/op
 
 export interface FakeElement { text?: string; visible?: boolean; css?: Record<string, string>; count?: number;
   password?: boolean; kind?: Described['kind']; stable?: Stable | null; failWith?: 'not-found' | 'timeout' | 'other'; describeFails?: number;
-  hints?: string[]; waitFails?: boolean; readFails?: boolean; readHangs?: boolean; readDelayMs?: number; readCrash?: boolean }   // hints：失败（动作、describe、等待）时带给 DriverError；waitFails：waitFor 这个目标会超时；readFails：read/text 这个目标抛 DriverError；readHangs：read/text 这个目标永不落定；readDelayMs：read/text 先睡这么久再返回；readCrash：read/text 抛非 DriverError（TypeError）
+  hints?: string[]; clickNavigatesTo?: string; waitFails?: boolean; readFails?: boolean; readHangs?: boolean; readDelayMs?: number; readCrash?: boolean }   // clickNavigatesTo：点击它会把页面带到这个地址（先把顶层导航请求交给内核，被中止就留在原页，点击本身仍算完成）；hints：失败（动作、describe、等待）时带给 DriverError；waitFails：waitFor 这个目标会超时；readFails：read/text 这个目标抛 DriverError；readHangs：read/text 这个目标永不落定；readDelayMs：read/text 先睡这么久再返回；readCrash：read/text 抛非 DriverError（TypeError）
 export interface FakePageSpec { title?: string; snapshot?: string; elements?: Record<Target, FakeElement>; evalResult?: unknown;
   console?: { level: string; text: string }[]; gotoFailWith?: 'timeout' | 'other';
   redirectTo?: string;   // goto 这个地址时页面落到另一个地址（用那个地址的规格），模拟重定向
   passwordField?: boolean; passwordFieldFailWith?: 'timeout' | 'other';
+  navRequest?: true;   // goto 到这个地址、或点击跳到这个地址时，先把顶层导航请求交给内核；被中止：goto 抛 DriverError，页面不动
   idleHints?: string[] }   // idleHints 给了：{ idle } 的等待会超时，带这些 hints
 
 const DEFAULT_CAPABILITIES: Capabilities = {
@@ -39,7 +40,10 @@ interface Host {
 }
 
 // 测试里让录制的哪一步失败（见 FakeDriver.recordFails）。
-export type RecordFail = 'video-start' | 'video-stop' | 'trace-start' | 'trace-stop' | 'video-no-file' | 'trace-no-file';
+export type RecordFail = 'video-start' | 'video-stop' | 'trace-start' | 'trace-stop' | 'video-no-file' | 'trace-no-file' | 'trace-stop-hang';   // trace-stop-hang：停 trace 先睡 TRACE_STOP_HANG_MS 再照常完成（测等停超时）
+
+export const TRACE_STOP_HANG_MS = 400;
+let navRequestSeq = 0;
 
 class FakePage implements Page {
   readonly id: string;
@@ -146,7 +150,22 @@ class FakePage implements Page {
 
   async click(target: Target): Promise<void> {
     this.enter('click', [target]);
-    this.act(target);
+    const el = this.act(target);
+    if (el.clickNavigatesTo !== undefined) {
+      const dest = el.clickNavigatesTo;
+      if ((await this.navRequest(dest)).action === 'continue') this.load(dest, this.host.specFor(dest));
+    }
+  }
+
+  // 把顶层导航请求交给内核（真驱动在导航发出时做的事）；没有处理器当放行。
+  private async navRequest(url: string): Promise<Decision> {
+    const handler = this.owner.requestHandler;
+    if (handler === undefined) return { action: 'continue' };
+    const here = /^https?:/i.test(this.url) ? this.url : null;
+    return handler({
+      id: `pn${++navRequestSeq}`, pageId: this.id, openerPageId: this.openerId, method: 'GET', url, resourceType: 'document', isNavigation: true,
+      topFrame: true, topUrl: here, initiatorUrl: here, contentType: null, body: null, fromLoginForm: false, bodyUnreadable: false,
+    });
   }
 
   async hover(target: Target): Promise<void> {
@@ -173,6 +192,7 @@ class FakePage implements Page {
     this.enter('goto', [url]);
     const spec = this.host.specFor(url);
     if (spec.gotoFailWith !== undefined) throw new DriverError(spec.gotoFailWith, `navigation failed: ${spec.gotoFailWith}`);
+    if (spec.navRequest === true && (await this.navRequest(url)).action === 'abort') throw new DriverError('other', 'navigation was aborted');
     if (spec.redirectTo === undefined) this.load(url, spec);
     else this.load(spec.redirectTo, this.host.specFor(spec.redirectTo));
   }
@@ -349,6 +369,7 @@ class FakeInstance implements Instance {
     this.traceCalls.push('stop');
     if (this.closed) throw new DriverError('other', 'browser is closed');
     if (this.recordFails.has('trace-stop')) throw new DriverError('other', 'tracing failed to stop');
+    if (this.recordFails.has('trace-stop-hang')) await sleep(TRACE_STOP_HANG_MS);
     if (!this.traceOn) throw new DriverError('other', 'tracing was not started');
     this.traceOn = false;
     if (!this.recordFails.has('trace-no-file')) await writeFile(path, 'fake-trace-zip');

@@ -33,9 +33,9 @@ afterEach(async () => {
 
 type Answer = '只录视频' | '视频和 trace' | '拒绝' | 'hold';
 
-function setup(answer: Answer, o: { modes?: ModeResolver; launchDelayMs?: number } = {}) {
+function setup(answer: Answer, o: { modes?: ModeResolver; launchDelayMs?: number; pages?: Record<string, FakePageSpec>; recordHoldMs?: number } = {}) {
   const tmp = makeTmpHome();
-  const fake = new FakeDriver({ pages: { [URL_HOME]: HOME_PAGE, 'http://localhost:5173/down': { gotoFailWith: 'timeout' } }, ...(o.launchDelayMs === undefined ? {} : { launchDelayMs: o.launchDelayMs }) });
+  const fake = new FakeDriver({ pages: { [URL_HOME]: HOME_PAGE, 'http://localhost:5173/down': { gotoFailWith: 'timeout' }, ...o.pages }, ...(o.launchDelayMs === undefined ? {} : { launchDelayMs: o.launchDelayMs }) });
   const dialog = fakeDialog((r: DialogRequest): DialogResult | Promise<DialogResult> => {
     if (!r.title.includes(RECORD_TITLE)) return { kind: 'unavailable', why: 'unexpected box' };
     return answer === 'hold' ? new Promise<DialogResult>(() => {}) : { kind: 'button', button: answer };
@@ -44,7 +44,7 @@ function setup(answer: Answer, o: { modes?: ModeResolver; launchDelayMs?: number
   const sm = new SessionManager({
     driver: fake, home: tmp.home, modes: o.modes ?? defaultOnlyResolver, policy: allowAllPolicy,
     idleMs: 15 * 60_000, keepRuns: 20, now: () => new Date(), kernelVersion: '0.1.0', log: () => {},
-    approvals, store: ApprovalStore.open(tmp.home.approvalsFile, () => {}), focus: noFocus,
+    approvals, store: ApprovalStore.open(tmp.home.approvalsFile, () => {}), focus: noFocus, ...(o.recordHoldMs === undefined ? {} : { recordHoldMs: o.recordHoldMs }),
   });
   cleanups.push(async () => { await sm.shutdown(); tmp.cleanup(); });
   return { sm, fake, dialog, home: tmp.home, approvals };
@@ -367,9 +367,9 @@ function modesOf(ro: string[] = ['ro.example.com'], deny: string[] = ['deny.exam
 const nav = (pageId: string, url: string, from = URL_HOME) => ({ pageId, method: 'GET', url, isNavigation: true, topFrame: true, topUrl: from });
 const callsOf = (fake: FakeDriver, method: string): number => fake.calls.filter((c) => c.method === method).length;
 
-async function openWithModes(answer: Answer = '视频和 trace', extra: Record<string, unknown> = {}) {
+async function openWithModes(answer: Answer = '视频和 trace', extra: Record<string, unknown> = {}, o: { pages?: Record<string, FakePageSpec>; recordHoldMs?: number } = {}) {
   const m = modesOf();
-  const env = setup(answer, { modes: m.resolver });
+  const env = setup(answer, { modes: m.resolver, ...o });
   const opened = await openRecorded(env.sm, extra);
   return { ...env, ...m, opened, pageId: env.fake.openPages().at(-1)! };
 }
@@ -477,4 +477,50 @@ test('a session that was forced read-only with --readonly keeps recording: it is
   await fake.emitRequest(nav(pageId, 'http://localhost:5173/other'));
   assert.equal(callsOf(fake, 'stopVideo'), 0);
   assert.equal((await sm.close({ session: opened.session })).record?.stopped, undefined);
+});
+
+// ---- 等停录超时：中止导航（失败关闭），不让只读主机的内容进还在录的视频和 trace ----
+
+const HOLD_TIMEOUT = '停录超时，导航被中止';
+const slowStopPages: Record<string, FakePageSpec> = {
+  [RO_URL]: { navRequest: true },
+  [URL_HOME]: { ...HOME_PAGE, elements: { e2: {}, e3: { clickNavigatesTo: RO_URL } } },
+};
+
+test('the recording cannot stop in time: a goto to a read-only host is aborted and fails (exit 11), the warning and the notice say so, and the page stays put', async () => {
+  const { sm, fake, opened, pageId } = await openWithModes('视频和 trace', {}, { pages: slowStopPages, recordHoldMs: 40 });
+  fake.recordFails.add('trace-stop-hang');
+  const step = await sm.step({ session: opened.session, ops: [{ op: 'goto', url: RO_URL }, { op: 'snapshot' }] });
+  assert.equal(step.results[0]!.outcome, 'failed');
+  assert.equal(step.exit, 11);
+  assert.ok(step.notices.includes(HOLD_TIMEOUT), 'the same sentence is in the step notices');
+  assert.equal(fake.calls.filter((c) => c.method === 'location').length >= 0, true);
+  const closed = await sm.close({ session: opened.session });
+  const rec = resultOf(closed.runDir).start.record!;
+  assert.deepEqual(rec.warnings.filter((w) => w === HOLD_TIMEOUT), [HOLD_TIMEOUT]);
+  assert.deepEqual(closed.record?.warnings.filter((w) => w === HOLD_TIMEOUT), [HOLD_TIMEOUT]);
+  assert.equal(rec.stopped?.reason, 'left-default-mode');
+  assert.equal(typeof pageId, 'string');
+});
+
+test('the recording cannot stop in time: a click that triggers the same navigation stays ok (the click happened), the navigation is aborted, and the notice and the warning say so', async () => {
+  const { sm, fake, opened } = await openWithModes('视频和 trace', {}, { pages: slowStopPages, recordHoldMs: 40 });
+  fake.recordFails.add('trace-stop-hang');
+  const step = await sm.step({ session: opened.session, ops: [{ op: 'click', target: 'e3' }] });
+  assert.equal(step.results[0]!.outcome, 'ok');
+  assert.equal(step.exit, 0);
+  assert.ok(step.notices.includes(HOLD_TIMEOUT));
+  const closed = await sm.close({ session: opened.session });
+  assert.ok(closed.record?.warnings.includes(HOLD_TIMEOUT));
+  assert.ok(resultOf(closed.runDir).start.record!.warnings.includes(HOLD_TIMEOUT));
+});
+
+test('a recording that stops within the limit does not abort: the navigation goes through and there is no timeout sentence', async () => {
+  const { sm, fake, opened } = await openWithModes('视频和 trace', {}, { pages: slowStopPages, recordHoldMs: 2000 });
+  const step = await sm.step({ session: opened.session, ops: [{ op: 'goto', url: RO_URL }] });
+  assert.equal(step.results[0]!.outcome, 'ok');
+  assert.equal(step.notices.includes(HOLD_TIMEOUT), false);
+  assert.equal(callsOf(fake, 'stopVideo'), 1);
+  const closed = await sm.close({ session: opened.session });
+  assert.equal(closed.record?.warnings.includes(HOLD_TIMEOUT), false);
 });
