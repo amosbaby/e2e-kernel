@@ -165,7 +165,7 @@ interface DeclaredEntry { readonly scope: string; readonly decl: Declaration; re
 interface BlockedAddr { readonly method: string; readonly url: string; count: number; allPersisted: boolean }
 const MAX_BLOCKED_ADDRS = 200;
 // 只带哈希的持久化查询没有文档可看，任何 --allow 声明都不覆盖它（declaredHit）：这句既是被拦提示的后半句，也是预检拒绝的话。
-const PERSISTED_BLOCKED_NOTE = '只带哈希的 GraphQL 查询：step --allow 对它无效；要放行得由人把哈希加进 rules.json 的 persistedQueries，或改用默认模式开新会话';
+const PERSISTED_BLOCKED_NOTE = '只带哈希的 GraphQL 查询：step --allow 对它无效；要放行得由人把哈希加进 rules.json 的 persistedQueries；只读若是 open --readonly 带的，去掉它重开，来自规则或登录时的选择则重开仍只读';
 
 // 这一批里被只读规则拦下的写，按「主机 × 原因」汇总成一句提示（前 3 项，次数降序，同次数按主机、原因的码点序）。
 // 不含不允许的域名和跨组导航拦的（它们各有自己的提示）。主机是记录里已脱敏的主机名，这里再过一遍脱敏；不带路径、方法和请求体。

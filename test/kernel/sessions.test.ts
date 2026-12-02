@@ -5527,7 +5527,7 @@ test('refusedSteps: a step still waiting for the declaration box (21) is not cou
 
 // ---- 被拦写的提示和无效声明预检（M4 任务 15：A2a、A2b） ----
 
-const PERSISTED_NOTE = '只带哈希的 GraphQL 查询：step --allow 对它无效；要放行得由人把哈希加进 rules.json 的 persistedQueries，或改用默认模式开新会话';
+const PERSISTED_NOTE = '只带哈希的 GraphQL 查询：step --allow 对它无效；要放行得由人把哈希加进 rules.json 的 persistedQueries；只读若是 open --readonly 带的，去掉它重开，来自规则或登录时的选择则重开仍只读';
 const USELESS_RE = /放行不了它们，这条声明没有可放行的写/;
 const hashOnlyBody = (): string => JSON.stringify({ operationName: 'Q', extensions: { persistedQuery: { version: 1, sha256Hash: 'e'.repeat(64) } } });
 const blockedNoticeOf = (notices: readonly string[]): string | undefined => notices.find((n) => n.startsWith('被拦的写：'));
