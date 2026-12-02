@@ -100,8 +100,25 @@ test('validateOps rejects field-level violations', () => {
     [{ op: 'assert', kind: 'text', target: 'e1', cmp: 'eq', expected: 'x'.repeat(2001) }],
     [{ op: 'assert', kind: 'text', target: 'e1', cmp: 'eq' }],
     [{ op: 'goto', url: 'http://user:pw@localhost/' }],
+    [{ op: 'goto', url: 'http://localhost/', waitUntil: 'networkidle' }], [{ op: 'goto', url: 'http://localhost/', waitUntil: 1 }],
+    [{ op: 'goto', url: 'http://localhost/', timeoutMs: 999 }], [{ op: 'goto', url: 'http://localhost/', timeoutMs: 70000 }],
+    [{ op: 'goto', url: 'http://localhost/', timeoutMs: 5000.5 }], [{ op: 'goto', url: 'http://localhost/', timeoutMs: '5000' }],
+    [{ op: 'goto', url: 'http://localhost/', extra: 1 }],
   ];
   for (const b of bad) assert.throws(() => validateOps(b), isUsage, JSON.stringify(b).slice(0, 120));
+});
+
+test('goto takes an optional waitUntil and a timeoutMs of 1000..60000; without them the op is just the url', () => {
+  const ops = [
+    { op: 'goto', url: 'https://example.com/', waitUntil: 'commit', timeoutMs: 5000 },
+    { op: 'goto', url: 'https://example.com/', waitUntil: 'domcontentloaded' }, { op: 'goto', url: 'https://example.com/', waitUntil: 'load' },
+    { op: 'goto', url: 'https://example.com/', timeoutMs: 1000 }, { op: 'goto', url: 'https://example.com/', timeoutMs: 60000 },
+    { op: 'goto', url: 'https://example.com/' },
+  ];
+  assert.deepEqual(validateOps(ops), ops);
+  assert.deepEqual(Object.keys(validateOps([{ op: 'goto', url: 'https://example.com/' }])[0]!), ['op', 'url']);
+  assert.throws(() => validateOps([{ op: 'goto', url: 'https://example.com/', timeoutMs: 70000 }]), (e: E2kError) => e.code === 'usage' && e.message.includes('ops[0].timeoutMs'));
+  assert.throws(() => validateOps([{ op: 'goto', url: 'https://example.com/', waitUntil: 'idle' }]), (e: E2kError) => e.code === 'usage' && e.message.includes('ops[0].waitUntil') && !e.message.includes('idle'));
 });
 
 test('validateOps rejects unknown keys inside nested objects', () => {

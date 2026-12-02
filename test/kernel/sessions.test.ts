@@ -702,6 +702,17 @@ test('the redacted start url is what the login-wall hint shows', async () => {
   assert.equal(r.blocked, 'login'); assert.ok(r.next!.includes('[REDACTED]')); assert.ok(!r.next!.includes(token));
 });
 
+test('step results carry ms and atMs; atMs counts from the session open, not from the first op of the step', async () => {
+  let t = Date.parse('2026-12-02T10:00:00Z');
+  const { sm } = setup({ now: () => new Date(t += 100) });
+  const { session } = await sm.open({ url: 'http://localhost:5173/' });
+  const a = (await sm.step({ session, ops: [{ op: 'snapshot' }, { op: 'snapshot' }] })).results;
+  const b = (await sm.step({ session, ops: [{ op: 'snapshot' }] })).results;
+  for (const r of [...a, ...b]) assert.ok(r.ms > 0, 'ms');
+  assert.ok(a[0]!.atMs > 0, 'the first op of a step is not at 0: the session was opened before');
+  assert.ok(a[1]!.atMs > a[0]!.atMs && b[0]!.atMs > a[1]!.atMs);
+});
+
 test('step reports exit 20 on a login wall; 20 beats 11 and 10; tallies stay as they were', async () => {
   const { sm } = setup({ extraPages: WALL_PAGES });
   const wall = await sm.open({ url: WALL });

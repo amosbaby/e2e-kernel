@@ -213,6 +213,16 @@ test('step text output prints each notice on its own line; a reply without notic
   assert.ok(!formatStep(base as never).includes('提示'));
 });
 
+test('step text output ends an op line with its duration; a not-run op and a reply from an older kernel (no ms) have none', () => {
+  const tallies = { ok: 2, match: 0, mismatch: 0, failed: 0, notRun: 1 };
+  const base = { session: 's-aaaaaa', tallies, exit: 11 as const, blocked: null, next: null, writesBlocked: 0, notices: [] };
+  const done = { index: 0, op: 'click' as const, outcome: 'ok' as const, seq: 1, ms: 42, atMs: 7 };
+  const out = formatStep({ ...base, results: [done, { ...done, index: 1, op: 'hover', outcome: 'not-run', seq: 2, ms: 0, atMs: 49 }] });
+  assert.deepEqual(out.split('\n').slice(1), ['#1 序号1 click 完成 (42ms)', '#2 序号2 hover 未执行']);
+  const old = formatStep({ ...base, results: [{ index: 0, op: 'click', outcome: 'ok', seq: 1 } as never] });
+  assert.equal(old.split('\n')[1], '#1 序号1 click 完成');
+});
+
 test('open on a broken rules file is refused with exit 2 and a pointer to rule list; fixing the file lets it through', async () => {
   await withRules(GOOD_RULES, async (h) => {
     const dialog = fakeDialog(approving);
@@ -283,9 +293,9 @@ describe('with a session', () => {
     assert.equal(await main(['step', sid, '[{"op":"snapshot"},{"op":"click","target":"#gone"},{"op":"click","target":"e2"}]'], t), 11);
     const lines = t.outText().split('\n');
     assert.equal(lines[0], `${sid} 相符 0 / 不符 0 / 执行失败 1 / 未执行 1`);
-    assert.match(lines[1] as string, /^#1 序号\d+ snapshot 完成$/);
+    assert.match(lines[1] as string, /^#1 序号\d+ snapshot 完成 \(\d+ms\)$/);
     assert.equal(lines[2], '  - button "Add" [ref=e2]');
-    assert.match(lines[3] as string, /^#2 序号\d+ click 执行失败 \S.* shots\/\d\d\.jpg$/);
+    assert.match(lines[3] as string, /^#2 序号\d+ click 执行失败 \S.* shots\/\d\d\.jpg \(\d+ms\)$/);
     assert.match(lines[4] as string, /^#3 序号\d+ click 未执行$/);
     const seqs = lines.map((l) => /^#\d 序号(\d+) /.exec(l)?.[1]).filter((x) => x !== undefined).map(Number);
     assert.deepEqual(seqs, [seqs[0], seqs[0]! + 1, seqs[0]! + 2]);

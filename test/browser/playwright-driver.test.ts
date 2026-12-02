@@ -1808,6 +1808,17 @@ test('idle does not return when a request starts and ends inside the first quiet
   assert.ok(took >= 900, `returned after ${took} ms`);
 });
 
+test('goto with waitUntil commit comes back at once on a page whose load never fires; the default load with a short timeoutMs fails with a timeout', { timeout: 60_000 }, async () => {
+  const t0 = Date.now();
+  await page.goto(server.origin + '/never-loads', { waitUntil: 'commit' });
+  assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+  assert.equal(await page.read({ kind: 'url' }), server.origin + '/never-loads');
+  const t1 = Date.now();
+  await assert.rejects(page.goto(server.origin + '/never-loads', { timeoutMs: 1000 }), (e: DriverError) => e.kind === 'timeout');
+  assert.ok(Date.now() - t1 < 5000, `took ${Date.now() - t1} ms`);
+  await page.goto(server.origin + '/index.html');   // 不带选项：照旧等 load
+});
+
 test('idle comes back once the request has finished', { timeout: 60_000 }, async () => {
   await startFetches(['/slow?ms=700']);
   const t0 = Date.now();

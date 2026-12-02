@@ -385,6 +385,39 @@ test('results carry the op index and name; not-run actions are recorded with the
     target: { given: 'e3', stable: null }, outcome: 'not-run' });
 });
 
+// 每问一次钟走 10 ms：每个操作的起止各问一次，所以一个动作的 ms 是 10 的倍数。
+function tickingCtx(openedAt?: Date): ExecCtx {
+  let t = now.getTime();
+  return { ...ctx, now: () => new Date((t += 10)), ...(openedAt === undefined ? {} : { openedAt }) };
+}
+
+test('every result carries ms from the action record of the same seq; a not-run op has 0', async () => {
+  const c = tickingCtx();
+  const r = await runOps(page, [{ op: 'click', target: 'e2' }, { op: 'click', target: '#gone' }, { op: 'click', target: 'e3' }], c);
+  assert.deepEqual(r.map(x => x.outcome), ['ok', 'failed', 'not-run']);
+  assert.ok(r[0]!.ms > 0);
+  for (const x of r) assert.equal(x.ms, ctx.recorder.actions.find(a => a.seq === x.seq)!.ms);
+  assert.equal(r[2]!.ms, 0);
+});
+
+test('atMs counts from the first op of this run when no openedAt is given, from openedAt when it is, and never goes down', async () => {
+  const ops: Op[] = [{ op: 'click', target: 'e2' }, { op: 'click', target: '#gone' }, { op: 'click', target: 'e3' }];
+  const own = await runOps(page, ops, tickingCtx());
+  assert.equal(own[0]!.atMs, 0);
+  for (let i = 1; i < own.length; i++) assert.ok(own[i]!.atMs >= own[i - 1]!.atMs);
+  assert.ok(own[1]!.atMs > 0);
+  const base = new Date(now.getTime() - 5000);
+  const since = await runOps(page, [{ op: 'click', target: 'e2' }, { op: 'click', target: 'e3' }], tickingCtx(base));
+  assert.equal(since[0]!.atMs, 5010);   // 第一个操作开始时钟读数是 now+10
+  assert.ok(since[1]!.atMs > since[0]!.atMs);
+});
+
+test('goto passes waitUntil and timeoutMs to the driver; without them the driver is called with the url alone', async () => {
+  await runOps(page, [{ op: 'goto', url: PAGE_URL }, { op: 'goto', url: PAGE_URL, waitUntil: 'commit', timeoutMs: 5000 }], ctx);
+  const gotos = fake.calls.filter(c => c.method === 'goto').slice(-2);
+  assert.deepEqual(gotos.map(c => c.args), [[PAGE_URL], [PAGE_URL, { waitUntil: 'commit', timeoutMs: 5000 }]]);
+});
+
 test('seq and shot numbers continue across batches in one session', async () => {
   await runOps(page, [{ op: 'click', target: 'e2' }], ctx);
   const [r] = await runOps(page, [{ op: 'click', target: '#gone' }], ctx);

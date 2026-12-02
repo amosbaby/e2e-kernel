@@ -11,7 +11,8 @@ import type { ActionRecord, Recorder } from './recorder.ts';
 // 执行一批操作（设计 5.6、5.8）：按顺序跑，动作执行失败就停，后面的标 not-run；assert 不符不停。
 // 每条都进记录；记录里的操作先脱敏，读操作的输出不进记录。驱动抛 DriverError 以外的异常一律往上抛（内部错误）。
 
-export interface ExecCtx { recorder: Recorder; runDir: string; now(): Date }
+// openedAt：atMs 的零点（会话 open 的时刻）；不给时以这次 runOps 第一个操作的开始为 0。
+export interface ExecCtx { recorder: Recorder; runDir: string; now(): Date; openedAt?: Date }
 
 const PASSWORD_REFUSAL = 'password-field: 内核不输入密码，请由人登录后再继续';
 const FILL_UNCHECKED = 'fill-unchecked: 判断不出目标是不是密码框，内核不填写';
@@ -258,7 +259,7 @@ async function perform(page: Page, op: Exclude<Op, { op: 'fill' }>, seq: number,
       await page.scroll(defined({ target: op.target, dx: op.dx, dy: op.dy }));
       return { outcome: 'ok' };
     case 'goto':
-      await page.goto(op.url);
+      await (op.waitUntil === undefined && op.timeoutMs === undefined ? page.goto(op.url) : page.goto(op.url, defined({ waitUntil: op.waitUntil, timeoutMs: op.timeoutMs })));
       return { outcome: 'ok' };
     case 'viewport':
       await page.setViewport({ width: op.width, height: op.height });
@@ -323,11 +324,13 @@ async function recordHints(page: Page, hints: string[]): Promise<string[]> {
 export async function runOps(page: Page, ops: Op[], ctx: ExecCtx, opts?: { keepGoing?: boolean; aborted?: () => boolean }): Promise<OpResult[]> {
   const keepGoing = opts?.keepGoing === true;
   const results: OpResult[] = [];
+  let origin = ctx.openedAt?.getTime();
   let stopped = false;
   for (const [index, op] of ops.entries()) {
     if (!stopped && opts?.aborted?.() === true) stopped = true;
     const seq = ctx.recorder.nextSeq();
     const started = ctx.now();
+    origin ??= started.getTime();
     let done: Done;
     if (stopped) {
       done = { outcome: 'not-run' };
@@ -344,7 +347,7 @@ export async function runOps(page: Page, ops: Op[], ctx: ExecCtx, opts?: { keepG
     const record: ActionRecord = { seq, at: started.toISOString(), ms, op: recordedOp(op, done.valueCleared === true), outcome: done.outcome };
     const target = targetOf(op);
     if (target !== undefined) record.target = { given: target, stable: done.stable ?? null };
-    const result: OpResult = { index, op: op.op, outcome: done.outcome, seq };
+    const result: OpResult = { index, op: op.op, outcome: done.outcome, seq, ms: record.ms, atMs: Math.max(0, started.getTime() - origin) };
     if (done.output !== undefined) result.output = done.output;
     if (done.hints !== undefined) result.hints = done.hints;
     if (done.hints !== undefined) record.hints = await recordHints(page, done.hints);

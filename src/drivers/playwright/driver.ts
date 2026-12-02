@@ -622,8 +622,8 @@ class PlaywrightPage implements Page {
     }, o.target);
   }
 
-  goto(url: string): Promise<void> {
-    return this.run(async () => { await this.page.goto(url); });
+  goto(url: string, o?: { waitUntil?: 'commit' | 'domcontentloaded' | 'load'; timeoutMs?: number }): Promise<void> {
+    return this.run(async () => { await this.page.goto(url, o === undefined ? undefined : { waitUntil: o.waitUntil ?? 'load', ...(o.timeoutMs === undefined ? {} : { timeout: o.timeoutMs }) }); });
   }
 
   setViewport(v: Viewport): Promise<void> {

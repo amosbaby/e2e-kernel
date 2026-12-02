@@ -188,8 +188,8 @@ class FakePage implements Page {
     if (o.target !== undefined) this.act(o.target);
   }
 
-  async goto(url: string): Promise<void> {
-    this.enter('goto', [url]);
+  async goto(url: string, o?: { waitUntil?: 'commit' | 'domcontentloaded' | 'load'; timeoutMs?: number }): Promise<void> {
+    this.enter('goto', o === undefined ? [url] : [url, o]);
     const spec = this.host.specFor(url);
     if (spec.gotoFailWith !== undefined) throw new DriverError(spec.gotoFailWith, `navigation failed: ${spec.gotoFailWith}`);
     if (spec.navRequest === true && (await this.navRequest(url)).action === 'abort') throw new DriverError('other', 'navigation was aborted');

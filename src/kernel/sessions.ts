@@ -735,7 +735,7 @@ export class SessionManager {
       const writesBefore = s.recorder.writes.length;
       const crossBefore = s.crossCount;
       const deniedBefore = s.recorder.deniedEvents();
-      const results = await runOps(s.page, p.ops, { recorder: s.recorder, runDir: s.runDir, now: () => this.deps.now() },
+      const results = await runOps(s.page, p.ops, { recorder: s.recorder, runDir: s.runDir, now: () => this.deps.now(), openedAt: s.startedAt },
         { keepGoing: p.keepGoing === true, aborted: () => s.gone || s.frozen !== null });
       // 口径：本批执行期间被拦下的本会话请求。执行结束之后才到的「重定向被拒」算进下一批；未归属的请求不算（它们不属于任何会话的记录）。
       const writesBlocked = s.recorder.blockedEvents() - blockedBefore;

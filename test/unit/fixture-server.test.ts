@@ -121,3 +121,9 @@ test('GET /ws completes the WebSocket handshake', async () => {
   });
   assert.equal(accept, expected);
 });
+
+test('/never-loads answers at once with a page whose only image is held back 20 s, so its load event does not come', async () => {
+  const html = await get('/never-loads');
+  assert.match(html, /<img src="\/slow\?ms=20000"/);
+  assert.equal((await fetch(server.origin + '/never-loads')).headers.get('content-type'), 'text/html; charset=utf-8');
+});

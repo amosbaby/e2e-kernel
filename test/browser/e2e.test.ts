@@ -157,7 +157,7 @@ test('step --keep-going runs the rest after a failure, keeps the failure shot, a
   assert.deepEqual(out.results.map((x) => x.outcome), ['failed', 'ok']); assert.equal(out.tallies.notRun, 0);
   assert.match(out.results[0]!.shot ?? '', /shots\/\d+\.jpg/); assert.deepEqual(out.results.map((x) => x.seq), [s0 + 1, s0 + 2]);   // 序号跨批次连续
   const text = await e2k('step', sid, JSON.stringify([{ op: 'snapshot' }]));
-  assert.match(text.out, new RegExp(`^#1 序号${s0 + 3} snapshot 完成$`, 'm'));
+  assert.match(text.out, new RegExp(`^#1 序号${s0 + 3} snapshot 完成 \\(\\d+ms\\)$`, 'm'));
 });
 
 test('the kernel refuses to type into a password field', { timeout: 180_000 }, async () => {

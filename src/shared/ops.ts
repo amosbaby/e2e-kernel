@@ -7,6 +7,8 @@ export type Target = string;   // 快照里的引用（/^(f\d+)?e\d+$/），或�
 export interface Viewport { width: number; height: number }   // 宽 320..3840，高 240..2160
 export type AssertKind = 'text' | 'count' | 'css' | 'url' | 'visible';
 export type ShotFormat = 'jpeg' | 'png';
+export type GotoWait = 'commit' | 'domcontentloaded' | 'load';
+export const GOTO_WAITS: readonly GotoWait[] = ['commit', 'domcontentloaded', 'load'];
 export type Cmp = 'eq' | 'ne' | 'contains' | 'gt' | 'gte' | 'lt' | 'lte';
 export type WaitCond = { text: string } | { target: Target; state: 'visible' | 'hidden' } | { urlContains: string } | { ms: number } | { idle: number };
 export type Op =
@@ -18,7 +20,7 @@ export type Op =
   | { op: 'fill'; target: Target; value: string }
   | { op: 'press'; key: string; target?: Target }
   | { op: 'scroll'; target?: Target; dx?: number; dy?: number }
-  | { op: 'goto'; url: string }
+  | { op: 'goto'; url: string; waitUntil?: GotoWait; timeoutMs?: number }
   | { op: 'viewport'; width: number; height: number }
   | { op: 'wait'; for: WaitCond; timeoutMs?: number }
   | { op: 'assert'; kind: AssertKind; target?: Target; property?: string; cmp: Cmp; expected: string | number | boolean }
@@ -61,7 +63,7 @@ const KEYS_BY_OP: Record<OpName, readonly string[]> = {
   fill: ['op', 'target', 'value'],
   press: ['op', 'key', 'target'],
   scroll: ['op', 'target', 'dx', 'dy'],
-  goto: ['op', 'url'],
+  goto: ['op', 'url', 'waitUntil', 'timeoutMs'],
   viewport: ['op', 'width', 'height'],
   wait: ['op', 'for', 'timeoutMs'],
   assert: ['op', 'kind', 'target', 'property', 'cmp', 'expected'],
@@ -177,7 +179,11 @@ function validateOp(v: unknown, name: string): Op {
     case 'scroll':
       return present({ op, target: optTarget(), dx: optInt('dx', -10000, 10000), dy: optInt('dy', -10000, 10000) });
     case 'goto':
-      return { op, url: httpUrl(o.url, `${name}.url`) };
+      return present({
+        op, url: httpUrl(o.url, `${name}.url`),
+        waitUntil: o.waitUntil === undefined ? undefined : oneOf(o.waitUntil, `${name}.waitUntil`, GOTO_WAITS),
+        timeoutMs: optInt('timeoutMs', 1000, 60000),
+      });
     case 'viewport':
       return { op, width: int(o.width, `${name}.width`, { min: 320, max: 3840 }), height: int(o.height, `${name}.height`, { min: 240, max: 2160 }) };
     case 'wait': {

@@ -165,6 +165,13 @@ export async function startFixtureServer(): Promise<FixtureServer> {
       return;
     }
 
+    // /never-loads：马上回一页，页里的图 20 秒后才回，所以 load 事件 20 秒内不来（commit、DOMContentLoaded 照常）。
+    if (url.pathname === '/never-loads') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.end('<!doctype html><title>never loads</title><p>waiting for the image</p><img src="/slow?ms=20000" alt="">');
+      return;
+    }
+
     // /events：一个一直开着的 SSE 流；?late=1 则 3 秒后才发响应头（idle 不算 eventsource 请求）。
     if (url.pathname === '/events') {
       const open = (): void => {

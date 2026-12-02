@@ -73,11 +73,12 @@ async function cli(args: string[], env: NodeJS.ProcessEnv = kernelTmp.env): Prom
   return { exit, json: JSON.parse(t.outText()) as unknown };
 }
 
-// 两边各开一个会话，结果里 会话号、名字、时间戳、目录 不同，换成占位再比。
+// 两边各开一个会话，结果里 会话号、名字、时间戳、目录 不同，换成占位再比；每个操作的 ms、atMs 是实测的耗时，也换成占位
+// （只换数字：键在不在、是不是数字仍然要一致）。
 function norm(x: unknown, ...names: string[]): unknown {
   let s = JSON.stringify(x);
   for (const n of names) s = s.replaceAll(n, 'NAME');
-  return JSON.parse(s.replace(/s-[0-9a-f]{6}/g, 'SID').replace(/\d{8}-\d{6}/g, 'TS')) as unknown;
+  return JSON.parse(s.replace(/s-[0-9a-f]{6}/g, 'SID').replace(/\d{8}-\d{6}/g, 'TS').replace(/"(ms|atMs)":\d+/g, '"$1":0')) as unknown;
 }
 
 describe('tools/list', () => {

@@ -9,7 +9,7 @@ import { bool, httpUrl, int, oneOf, plainObject, str } from './validate.ts';
 export const PROTOCOL_VERSION = 1;
 // 协议上加了请求键的功能数：每个给协议加键的改动 +1（不按键数）。status 的 build.features 报它；
 // CLI 和内核各带一份，doctor 比两边的数，内核比 CLI 旧时请求里的新键会被它拒绝（unexpected key）。
-export const PROTOCOL_FEATURES = 2;
+export const PROTOCOL_FEATURES = 3;
 export const MAX_LINE_BYTES = 1_048_576;
 export const MAX_OPS_BYTES = 1_000_000;   // CLI 发送前对 ops 的 JSON 文本做的长度上限
 
@@ -63,6 +63,8 @@ export interface RequestSummary { id: string; method: string; url: string; statu
 export interface OpResult {
   index: number; op: Op['op']; outcome: Outcome;
   seq: number;   // 整个会话从 1 起的序号，和记录、报告里的序号一致（未执行的也占号）
+  ms: number;    // 这个操作花了多久，同一序号的 ActionRecord.ms（未执行的是 0）。老内核的回应没有
+  atMs: number;  // 这个操作开始于会话 open 之后多少毫秒（单调不减）。老内核的回应没有
   output?: string | { level: string; text: string }[] | RequestSummary[];
   actual?: string | number | boolean | null; expected?: string | number | boolean; error?: string; shot?: string;
   hints?: string[];   // 失败时的诊断（匹配了哪几个、谁挡住了点击），已脱敏，每条不超过 300 字符，最多 6 条

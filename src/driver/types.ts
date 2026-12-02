@@ -153,7 +153,8 @@ export interface Page {
   fill(target: Target, value: string): Promise<void>;
   press(key: string, target?: Target): Promise<void>;
   scroll(o: { target?: Target; dx?: number; dy?: number }): Promise<void>;
-  goto(url: string): Promise<void>;
+  // waitUntil 缺省 load（等页面的 load 事件）；timeoutMs 缺省用驱动自己的导航超时
+  goto(url: string, o?: { waitUntil?: 'commit' | 'domcontentloaded' | 'load'; timeoutMs?: number }): Promise<void>;
   setViewport(v: Viewport): Promise<void>;
   waitFor(cond: WaitCond, timeoutMs: number): Promise<void>;
   read(q: { kind: AssertKind; target?: Target; property?: string }): Promise<string | number | boolean>;
