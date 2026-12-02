@@ -109,6 +109,7 @@ interface Session {
   readonly group: string;
   // 跨组导航被拦的次数，和还没在 step 的 notices 里提示过的提示句（去重）。
   crossCount: number;
+  refusedSteps: number;                      // step 因会话状态在执行任何操作之前被拒（22）的次数：冻结、身份不符、身份没能确认、页面主机变成没授权的不允许；放行声明的批准流程（21、拒绝、22）不算；收尾时写进报告，结论为 pass 时它大于 0 就是冲突
   deniedCount: number;                       // 被拦的不允许的域名的顶层导航次数（也进 crossNotices 的提示；step 的「只读模式」提示不算它们）；收尾时写进报告的 deniedNavigations
   readonly crossNotices: Set<string>;
   readonly refused: Refused;                 // 每页上被拦下的跨组导航的地址（去掉 #），见 MAX_REFUSED
@@ -637,11 +638,12 @@ export class SessionManager {
     const s = this.live(p.session);
     if (s.state !== 'idle') throw busy();
     if (s.frozen !== null) {   // 冻结的会话不执行任何操作；清 cookie 还没完成的先等它落定，和执行中途冻结的路径一致
+      s.refusedSteps++;
       await Promise.all([...s.frozen.clearing]);
       throw frozenError(s.frozen);
     }
     // 身份早就不符的会话：不探、不执行，直接 22。没有 await，和上面的状态检查之间不会交错。
-    if (s.identityMismatch !== null) throw identityMismatchError(s.identityMismatch);
+    if (s.identityMismatch !== null) { s.refusedSteps++; throw identityMismatchError(s.identityMismatch); }
     // 先置 stepping 再探：探针要 await 页面读取，期间别的 step、close 都是 busy；下面任何一处抛错，finally 都把状态放回 idle。
     s.state = 'stepping';
     this.pauseIdle(s);
@@ -650,16 +652,18 @@ export class SessionManager {
     try {
       // 次序：冻结 → 身份探针 → 放行声明的批准 → 执行。账号不对时不该先弹「放行写请求」的框让人批。
       const probed = await this.probeIdentity(s);
-      if (s.identityMismatch !== null) throw identityMismatchError(s.identityMismatch);
+      if (s.identityMismatch !== null) { s.refusedSteps++; throw identityMismatchError(s.identityMismatch); }
       // 没能确认：这一次不执行任何操作（含放行声明的批准框），也不永久记录；下一次 step 重新探。
-      if (probed === 'unverified') throw identityUnverifiedError(s.group);
+      if (probed === 'unverified') { s.refusedSteps++; throw identityUnverifiedError(s.group); }
       const frozenNowOnProbe = frozenNow(s);   // 探针的 await 期间被重定向冻结了：和上面同一个错
       if (frozenNowOnProbe !== null) {
+        s.refusedSteps++;
         await Promise.all([...frozenNowOnProbe.clearing]);
         throw frozenError(frozenNowOnProbe);
       }
       // 主页面所在的主机中途变成了没授权的不允许（规则改严）：所有请求都会被拦，这次不执行任何操作（含放行声明的批准框）。
       if (this.deps.modes.resolve(s.topHost) === 'denied' && !this.grantCovers(s, s.topHost, { nav: true })) {
+        s.refusedSteps++;
         throw new E2kError('needs-human', '页面所在的域名现在是「不允许」，这次没有执行任何操作', '关掉会话');
       }
       // 放行声明先过批准：没批准就在这里抛（21、拒绝、22），这一批的操作一个都不执行；探针之后到这里、再到开始执行之间没有 await。
@@ -1446,7 +1450,7 @@ export class SessionManager {
       const s: Session = {
         id: o.id, name: o.name, nameDir: o.nameDir, dirName: o.dirName, runDir: o.runDir, startedAt: o.startedAt, instance,
         start: { url: p.url, viewport: p.viewport ?? null, touch: p.touch === true, profile: o.profile, borrowed: o.borrowed },
-        group: o.group, crossCount: 0, deniedCount: 0, crossNotices: new Set(), refused: new Map(), frozen: null, declared: [], grant: o.grant, denyAllow: [], denyWriteKeys: new Set(),
+        group: o.group, crossCount: 0, refusedSteps: 0, deniedCount: 0, crossNotices: new Set(), refused: new Map(), frozen: null, declared: [], grant: o.grant, denyAllow: [], denyWriteKeys: new Set(),
         page, pages: new Map([[page.id, page]]), recorder: new Recorder(),
         record: o.record === null ? null : { level: o.record, video: null, trace: null, warnings: [] }, traceClaimed: o.record === 'trace', recordStopping: null,
         forced: o.forced, topHost: o.host, pendingHosts: new Set(), lastWall: null,
@@ -1551,7 +1555,7 @@ export class SessionManager {
       result = buildResult({
         kernelVersion: this.deps.kernelVersion, session: s.id, name: s.name, startedAt: s.startedAt, endedAt, closedBy,
         start: { ...s.start, deny: this.denyRecord(s), borrowDeny: s.grant.borrowGroup, record: s.record === null ? null : copyRecord(s.record) },
-        deniedNavigations: s.deniedCount, driver: { name: this.deps.driver.name, capabilities: this.deps.driver.capabilities, ...(this.deps.driver.browser === undefined ? {} : { browser: this.deps.driver.browser }) },
+        deniedNavigations: s.deniedCount, refusedSteps: s.refusedSteps, driver: { name: this.deps.driver.name, capabilities: this.deps.driver.capabilities, ...(this.deps.driver.browser === undefined ? {} : { browser: this.deps.driver.browser }) },
         actions: s.recorder.actions, writes: s.recorder.writes, unattributedWrites: this.unattributedDuring(s.startedAt, endedAt), hosts: s.recorder.hosts, webSockets,
         verdict: p?.verdict ?? null, findings: p?.findings ?? [], notDone: p?.notDone ?? [], superseded: p?.superseded ?? [], declarations: this.declarationRecords(s),
         modes: s.recorder.modes, rules: this.rulesInForce(), blocked: s.lastWall, forced: s.forced,

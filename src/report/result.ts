@@ -30,6 +30,7 @@ export interface RunInput {
   forced: boolean;           // open --readonly
   identity?: IdentityRecord | null;   // 身份探针的计数；组没配身份为 null（没给也是 null）
   frozen?: FrozenRecord | null;       // 会话被冻结时的记录；没冻结为 null（没给也是 null）
+  refusedSteps?: number;              // step 因会话状态（冻结、身份不符或没能确认、页面主机变成没授权的不允许）在执行任何操作之前被拒的次数（没给是 0）；放行声明的批准流程的结果不算
   deniedNavigations?: number;         // 被拒（abort）的不允许的域名的顶层导航次数（没给是 0）
 }
 
@@ -70,6 +71,7 @@ export interface RunResult {
   identity: IdentityRecord | null;
   frozen: FrozenRecord | null;
   deniedNavigations: number;
+  refusedSteps: number;
   tallies: Tallies; consistency: 'ok' | 'conflict'; conflicts: ConflictReason[];
   actions: ActionRecord[];
   writes: { allowed: WriteRecord[]; blocked: WriteRecord[]; unattributed: WriteRecord[]; summary: WriteSummaryRow[]; blockedSummary: BlockedSummaryRow[]; truncated?: { allowed: number; blocked: number } };   // allowed / blocked 各只留最近 MAX_REPORT_WRITES 条，truncated 是被省掉的条数；summary 和 blockedSummary 仍按全量算
@@ -128,6 +130,10 @@ export function resolveSuperseded(actions: readonly ActionRecord[], declared: re
     if (by === undefined || (by.outcome !== 'ok' && by.outcome !== 'match') || d.by <= d.failed) {
       throw usage(`${name}.by 不是在它之后完成或相符的操作`);
     }
+    // 被取代的是断言：只有之后相符的断言能取代它（别的操作成功了，证明不了那条断言该有的结论）。
+    if (failed.op.op === 'assert' && !(by.op.op === 'assert' && by.outcome === 'match')) {
+      throw usage(`${name}.by 不能取代断言：取代断言的只能是之后相符的断言`);
+    }
     if (seen.has(d.failed)) throw usage(`${name}.failed 已经被取代过`);
     seen.add(d.failed);
     return {
@@ -137,7 +143,7 @@ export function resolveSuperseded(actions: readonly ActionRecord[], declared: re
   });
 }
 
-// 内核不改 agent 的结论，只把「说通过、记录却有不符 / 没解决的失败 / 没做」的矛盾标出来。
+// 内核不改 agent 的结论，只把「说通过、记录却有不符 / 没解决的失败 / 没做 / 会话被冻结、身份不符、停在登录页、有被拒的批次」的矛盾标出来。
 // 失败和未执行被取代了就不算；不符不可取代。tallies 仍是原始计数。
 function conflictsOf(input: RunInput, resolved: readonly SupersededEntry[]): ConflictReason[] {
   if (input.verdict === null || input.verdict.value !== 'pass') return [];
@@ -149,6 +155,10 @@ function conflictsOf(input: RunInput, resolved: readonly SupersededEntry[]): Con
   if (unresolved('not-run')) out.push('unresolved-not-run');
   if (input.notDone.length > 0) out.push('not-done');
   if (input.findings.some((f) => f.verdict === 'fail')) out.push('finding-fail');
+  if (input.frozen !== undefined && input.frozen !== null) out.push('frozen');
+  if (input.identity?.mismatch === true) out.push('identity-mismatch');
+  if (input.blocked === 'login') out.push('ended-on-login');
+  if ((input.refusedSteps ?? 0) > 0) out.push('refused-steps');
   return out;
 }
 
@@ -227,6 +237,7 @@ export function buildResult(input: RunInput): RunResult {
     identity: input.identity === undefined || input.identity === null ? null : { ...input.identity },
     frozen: input.frozen === undefined || input.frozen === null ? null : { ...input.frozen },
     deniedNavigations: input.deniedNavigations ?? 0,
+    refusedSteps: input.refusedSteps ?? 0,
     tallies,
     consistency: conflicts.length > 0 ? 'conflict' : 'ok',
     conflicts,

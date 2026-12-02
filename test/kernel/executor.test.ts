@@ -366,6 +366,9 @@ test('tally and exitFor', () => {
   assert.equal(exitFor({ ok: 1, match: 1, mismatch: 0, failed: 0, notRun: 0 }), 0);
   assert.equal(exitFor({ ok: 0, match: 0, mismatch: 1, failed: 0, notRun: 0 }), 10);
   assert.equal(exitFor({ ok: 0, match: 0, mismatch: 1, failed: 1, notRun: 2 }), 11);
+  // 有未执行的操作：没做的事不能算过，哪怕没有失败（页面中途没了、冻结）
+  assert.equal(exitFor({ ok: 1, match: 0, mismatch: 0, failed: 0, notRun: 3 }), 11);
+  assert.equal(exitFor({ ok: 0, match: 0, mismatch: 1, failed: 0, notRun: 1 }), 11);
 });
 
 // ---- 补充测试：顺序与记录、密码框、脱敏、输出上限、请求记录 ----

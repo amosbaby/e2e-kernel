@@ -364,9 +364,9 @@ export async function runOps(page: Page, ops: Op[], ctx: ExecCtx, opts?: { keepG
   return results;
 }
 
-// 一批里既有不符又有执行失败时报 11。
+// 一批里既有不符又有执行失败时报 11；有未执行的操作也报 11（没做的事不能算过）。
 export function exitFor(t: Tallies): 0 | 10 | 11 {
-  if (t.failed > 0) return 11;
+  if (t.failed > 0 || t.notRun > 0) return 11;
   if (t.mismatch > 0) return 10;
   return 0;
 }

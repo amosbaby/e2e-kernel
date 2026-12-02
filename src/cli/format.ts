@@ -151,6 +151,7 @@ export function formatRun(r: RunResult, exit: number): string {
   if (exit === 20) out.push('撞到登录墙：请人运行 login 后重跑');
   if (r.tallies !== null) out.push(tallyText(r.tallies));
   if (r.skipped > 0) out.push(`有 ${r.skipped} 步不能重放，已跳过，逐条见报告里的没做的事`);
+  if (r.verdict === 'undetermined' && exit === 0 && r.skipped > 0) out.push(`结论是 undetermined（有 ${r.skipped} 步不能重放），退出码 0 不代表通过`);
   if (r.error !== null) {
     out.push(`出错（${inline(r.error.code)}）：${firstLine(r.error.message)}`);
     if (r.error.next !== undefined) out.push(`下一步：${firstLine(r.error.next)}`);

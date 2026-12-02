@@ -103,10 +103,12 @@ export interface StepResult {
   writesBlocked: number; notices: string[];
 }
 // 结论为 pass 时和记录矛盾的原因（每种至多出现一次，顺序固定）。
-export type ConflictReason = 'mismatch' | 'unresolved-failed' | 'unresolved-not-run' | 'not-done' | 'finding-fail';
+export type ConflictReason = 'mismatch' | 'unresolved-failed' | 'unresolved-not-run' | 'not-done' | 'finding-fail'
+  | 'frozen' | 'identity-mismatch' | 'ended-on-login' | 'refused-steps';
 export const CONFLICT_TEXT: Record<ConflictReason, string> = {
   'mismatch': '有不符的断言', 'unresolved-failed': '有未解决的执行失败', 'unresolved-not-run': '有未解决的未执行操作',
   'not-done': 'agent 自己列了没做的事', 'finding-fail': '有一条结论的判定是不通过',
+  'frozen': '会话被冻结', 'identity-mismatch': '身份不符', 'ended-on-login': '收尾时停在登录页', 'refused-steps': '有被拒的操作批次',
 };
 // 不认识的原因（含 'constructor' 这类原型上的名字）一律给固定说明。
 export function conflictText(c: unknown): string {

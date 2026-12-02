@@ -351,7 +351,7 @@ test('no key anywhere in buildResult output is a sensitive key', () => {
   };
   collect(r);
   for (const k of ['superseded', 'by', 'conflicts', 'failedOp', 'failedTarget', 'byOp', 'byTarget', 'byReadOnly', 'summary', 'host', 'graphql', 'bodyOmitted', 'allowed', 'blocked', 'label', 'format', 'mask', 'idle',
-    'modes', 'rules', 'hash', 'count', 'mode', 'reason', 'rulesHash', 'pendingHash', 'pendingRulesHash', 'readonly', 'blockedSummary', 'unattributed', 'profile', 'borrowed', 'allowedBy', 'declarations', 'operation', 'approved', 'identity', 'group', 'checks', 'skipped', 'mismatch', 'frozen']) assert.ok(keys.has(k), k);
+    'modes', 'rules', 'hash', 'count', 'mode', 'reason', 'rulesHash', 'pendingHash', 'pendingRulesHash', 'readonly', 'blockedSummary', 'unattributed', 'profile', 'borrowed', 'allowedBy', 'declarations', 'operation', 'approved', 'identity', 'group', 'checks', 'skipped', 'mismatch', 'frozen', 'refusedSteps']) assert.ok(keys.has(k), k);
   assert.ok(Array.isArray(r.conflicts));
 });
 
@@ -586,16 +586,22 @@ test('only part of the failures superseded: still a conflict, with the reason', 
 
 test('each conflict reason is reported on its own, and listed in the conclusion section', () => {
   const pass = { value: 'pass' } as const;
+  const sessionState: Partial<RunInput> = { frozen: { group: null, host: null, denied: true }, identity: { group: 'a', checks: 1, skipped: 0, mismatch: true }, blocked: 'login', refusedSteps: 1 };
   const cases: [string, Partial<RunInput>][] = [
     ['mismatch', { actions: [act('assert', 'mismatch', { seq: 1 })] }],
     ['unresolved-failed', { actions: [act('click', 'failed', { seq: 1 })] }],
     ['unresolved-not-run', { actions: [act('click', 'not-run', { seq: 1 })] }],
     ['not-done', { notDone: ['没查分页'] }],
     ['finding-fail', { findings: [{ claim: 'a', basis: 'b', verdict: 'fail' }] }],
+    ['frozen', { frozen: { group: 'b', host: 'b.example.com', denied: false } }],
+    ['identity-mismatch', { identity: { group: 'a', checks: 2, skipped: 0, mismatch: true } }],
+    ['ended-on-login', { blocked: 'login' }],
+    ['refused-steps', { refusedSteps: 2 }],
   ];
   const reasonText: Record<string, string> = {
     'mismatch': '有不符的断言', 'unresolved-failed': '有未解决的执行失败', 'unresolved-not-run': '有未解决的未执行操作',
     'not-done': 'agent 自己列了没做的事', 'finding-fail': '有一条结论的判定是不通过',
+    'frozen': '会话被冻结', 'identity-mismatch': '身份不符', 'ended-on-login': '收尾时停在登录页', 'refused-steps': '有被拒的操作批次',
   };
   for (const [reason, extra] of cases) {
     const r = buildResult(input({ verdict: pass, ...extra }));
@@ -607,9 +613,12 @@ test('each conflict reason is reported on its own, and listed in the conclusion 
   const all = buildResult(input({ verdict: pass, notDone: ['x'], findings: [{ claim: 'a', basis: 'b', verdict: 'fail' }],
     actions: [act('assert', 'mismatch', { seq: 1 }), act('click', 'failed', { seq: 2 }), act('click', 'not-run', { seq: 3 })] }));
   assert.deepEqual(all.conflicts, ['mismatch', 'unresolved-failed', 'unresolved-not-run', 'not-done', 'finding-fail']);
+  const everything = buildResult(input({ verdict: pass, ...sessionState }));
+  assert.deepEqual(everything.conflicts, ['frozen', 'identity-mismatch', 'ended-on-login', 'refused-steps']);
+  assert.equal(everything.refusedSteps, 1);
   // 不是 pass 就没有冲突
   for (const v of [null, { value: 'fail' as const }, { value: 'exists' as const }, { value: 'undetermined' as const, because: 'x' }]) {
-    const r = buildResult(input({ verdict: v, notDone: ['x'], actions: [act('assert', 'mismatch', { seq: 1 })] }));
+    const r = buildResult(input({ verdict: v, notDone: ['x'], actions: [act('assert', 'mismatch', { seq: 1 })], ...sessionState }));
     assert.equal(r.consistency, 'ok'); assert.deepEqual(r.conflicts, []);
   }
 });
@@ -652,6 +661,26 @@ test('a superseded pair must point at a failed or not-run action and a later ok 
   const r = buildResult(input({ actions: [act('assert', 'mismatch', { seq: 1 }), act('click', 'failed', { seq: 2 }), act('click', 'ok', { seq: 3 })],
     verdict: { value: 'pass' }, superseded: [{ failed: 2, by: 3 }] }));
   assert.deepEqual(r.conflicts, ['mismatch']); assert.equal(r.consistency, 'conflict');
+});
+
+test('an assert that was skipped can only be superseded by a later matching assert (R6)', () => {
+  const acts = [
+    act('assert', 'not-run', { seq: 1 }), act('click', 'ok', { seq: 2 }), act('assert', 'match', { seq: 3 }), act('snapshot', 'ok', { seq: 4 }),
+    act('assert', 'failed', { seq: 5 }), act('assert', 'mismatch', { seq: 6 }), act('click', 'ok', { seq: 7 }),
+  ];
+  const msg = (i: number): string => `params.superseded[${i}].by 不能取代断言：取代断言的只能是之后相符的断言`;
+  const usage = (m: string) => (e: unknown): boolean => e instanceof E2kError && e.code === 'usage' && e.message === m;
+  assert.throws(() => buildResult(input({ actions: acts, superseded: [{ failed: 1, by: 2 }] })), usage(msg(0)));       // 点击成功了，证明不了断言该有的结论
+  assert.throws(() => buildResult(input({ actions: acts, superseded: [{ failed: 1, by: 4 }] })), usage(msg(0)));       // 读一下页面也不行
+  assert.throws(() => buildResult(input({ actions: acts, superseded: [{ failed: 1, by: 3 }, { failed: 5, by: 7 }] })), usage(msg(1)));   // 下标是出问题的那一条
+  assert.deepEqual(buildResult(input({ actions: acts, superseded: [{ failed: 1, by: 3 }] })).superseded.map((e) => [e.failed, e.by, e.failedOp, e.byOp]), [[1, 3, 'assert', 'assert']]);
+  // 被取代的是动作：规则不变（成功的读操作仍可取代，byReadOnly 照旧标出来）
+  assert.equal(buildResult(input({ actions: [act('click', 'failed', { seq: 1 }), act('assert', 'match', { seq: 2 })], superseded: [{ failed: 1, by: 2 }] })).superseded.length, 1);
+});
+
+test('refusedSteps is carried into result.json, 0 when not given', () => {
+  assert.equal(buildResult(input()).refusedSteps, 0);
+  assert.equal(buildResult(input({ refusedSteps: 3 })).refusedSteps, 3);
 });
 
 test('superseded targets come from the record, are redacted, escaped and capped', () => {

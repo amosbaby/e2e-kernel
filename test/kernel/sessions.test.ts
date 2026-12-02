@@ -422,6 +422,7 @@ test('keepGoing: a page that closes in the middle of a step turns the rest into 
   const r = await step;
   assert.deepEqual(r.results.map((x) => x.outcome), ['ok', 'not-run', 'not-run']);
   assert.equal(r.tallies.failed, 0); assert.equal(r.tallies.notRun, 2);
+  assert.equal(r.exit, 11);   // 没有失败，但有没做的操作：不能算过
 });
 
 test('keepGoing: the browser going away in the middle of a step also turns the rest into not-run', async () => {
@@ -432,6 +433,7 @@ test('keepGoing: the browser going away in the middle of a step also turns the r
   fake.closeBrowser();
   const r = await step;
   assert.deepEqual(r.results.map((x) => x.outcome), ['ok', 'not-run', 'not-run']);
+  assert.equal(r.exit, 11);
 });
 
 test('browser gone: every session ends as browser-gone exactly once and the next open relaunches', async () => {
@@ -5314,4 +5316,88 @@ test('a driver without a browser (the fake default) writes no binding record', a
   const t = setup();
   await opened(t.sm, t.fake);
   assert.equal(existsSync(join(t.home.profilesDir, 'default.browser.json')), false);
+});
+
+// ---- 结论口径：被会话状态拒掉的 step 计数（refusedSteps，R7） ----
+// 只数「在执行任何操作之前、因会话状态以 22 返回」的 step；放行声明的批准流程（21、拒绝、22）不算。
+
+test('refusedSteps: two steps refused by a frozen session are counted, and a pass verdict on that session is a conflict', async () => {
+  const { sm, fake } = await setupGroups();
+  const a = await sm.open({ url: A_URL }); const pageId = fake.openPages().at(-1)!;
+  fake.emitHop(pageId, B_URL);
+  await assert.rejects(sm.step({ session: a.session, ops: SNAP }), FROZEN_STEP_ERROR);
+  await assert.rejects(sm.step({ session: a.session, ops: SNAP }), FROZEN_STEP_ERROR);
+  const res = readResult((await sm.close({ session: a.session, verdict: { value: 'pass' } })).runDir);
+  assert.equal(res.refusedSteps, 2);
+  assert.deepEqual(res.conflicts, ['frozen', 'refused-steps']); assert.equal(res.consistency, 'conflict');
+});
+
+test('refusedSteps: a session that was frozen in the middle of a step does not count that step (it did run something); the next one does', async () => {
+  const { sm, fake } = await setupGroups();
+  const a = await sm.open({ url: A_URL }); const pageId = fake.openPages().at(-1)!;
+  const step = sm.step({ session: a.session, ops: [{ op: 'wait', for: { ms: 80 } }, { op: 'snapshot' }], keepGoing: true });
+  await sleep(20);
+  fake.emitHop(pageId, B_URL);
+  await assert.rejects(step, FROZEN_STEP_ERROR);
+  assert.equal(readResult((await sm.close({ session: a.session })).runDir).refusedSteps, 0);
+});
+
+test('refusedSteps: a step on a session whose identity is already a mismatch is counted once per refusal', async () => {
+  const { sm } = await setupIdent({ [ID_A]: { elements: { [ID_EL]: { text: OTHER_TEXT, count: 1 } } } });
+  const r = await sm.open({ url: ID_A });
+  await assert.rejects(sm.step({ session: r.session, ops: SNAP }), isCode('needs-human'));
+  const res = readResult((await sm.close({ session: r.session, verdict: { value: 'pass' } })).runDir);
+  assert.equal(res.refusedSteps, 1);
+  assert.deepEqual(res.conflicts, ['identity-mismatch', 'refused-steps']);
+});
+
+test('refusedSteps: the probe finding a mismatch at the step itself is counted once', async () => {
+  const { sm, fake } = await setupIdent({ [ID_A]: { elements: TENANT } });
+  const r = await sm.open({ url: ID_A });
+  fake.setElement(fake.openPages().at(-1)!, ID_EL, { text: OTHER_TEXT, count: 1 });
+  await assert.rejects(sm.step({ session: r.session, ops: SNAP }), isCode('needs-human'));
+  assert.equal(readResult((await sm.close({ session: r.session })).runDir).refusedSteps, 1);
+});
+
+test('refusedSteps: an identity that could not be confirmed refuses the step and is counted; the step after the page recovers is not', async () => {
+  const { sm, fake } = await setupIdent({ [ID_A]: { elements: { [ID_EL]: { text: 'Test Tenant', count: 1, readFails: true } } } });
+  const r = await sm.open({ url: ID_A });
+  await assert.rejects(sm.step({ session: r.session, ops: SNAP }), isUnverified);
+  fake.setElement(fake.openPages().at(-1)!, ID_EL, TENANT[ID_EL]);
+  assert.equal((await sm.step({ session: r.session, ops: SNAP })).exit, 0);
+  assert.equal(readResult((await sm.close({ session: r.session })).runDir).refusedSteps, 1);
+});
+
+test('refusedSteps: a session frozen while the identity probe was reading is counted once', async () => {
+  const { sm, fake } = await setupIdent({ [ID_A]: { elements: TENANT }, 'http://b.example.com/landing': {} });
+  const r = await sm.open({ url: ID_A });
+  const page = fake.openPages().at(-1)!;
+  fake.setElement(page, ID_EL, { text: 'Test Tenant', count: 1, readDelayMs: 150 });
+  const settled = sm.step({ session: r.session, ops: SNAP }).then(() => null, (e: unknown) => e);
+  await sleep(30);
+  fake.emitHop(page, 'http://b.example.com/landing');
+  assert.ok(isCode('needs-human')(await settled));
+  assert.equal(readResult((await sm.close({ session: r.session })).runDir).refusedSteps, 1);
+});
+
+test('refusedSteps: a page host that turned into an ungranted deny host refuses the step and is counted', async () => {
+  const { sm, fake, home, modes } = setupDeny(answeringDeny('只读'));
+  const { session } = await opened(sm, fake);
+  writeFileSync(home.rulesFile, JSON.stringify({ ...DENY_RULES, rules: [...DENY_RULES.rules, { match: 'localhost', mode: 'deny' }] }));
+  modes.refresh();
+  await assert.rejects(sm.step({ session, ops: SNAP }), isCode('needs-human'));
+  assert.equal(readResult((await sm.close({ session })).runDir).refusedSteps, 1);
+});
+
+test('refusedSteps: a step still waiting for the declaration box (21) is not counted, nor is a clean session', async () => {
+  let answer!: (r: DialogResult) => void;
+  const c = setupDecl(fakeDialog(() => new Promise<DialogResult>((resolve) => { answer = resolve; })));
+  const { session } = await openAt(c, 'decl');
+  await assert.rejects(c.sm.step({ session, ops: SNAP, allow: [D_A, D_SAVE] }), isCode('wait-approval'));
+  await assert.rejects(c.sm.step({ session, ops: SNAP, allow: [D_A, D_SAVE] }), isCode('wait-approval'));   // 框还开着：照旧 21
+  const res = readResult((await c.sm.close({ session, verdict: { value: 'pass' } })).runDir);
+  answer({ kind: 'button', button: '拒绝' }); await settleDialog();
+  assert.equal(res.refusedSteps, 0); assert.deepEqual(res.conflicts, []);
+  const t = setup(); const o = await opened(t.sm, t.fake);
+  assert.equal(readResult((await t.sm.close({ session: o.session })).runDir).refusedSteps, 0);
 });

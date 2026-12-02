@@ -615,6 +615,14 @@ describe('e2k run', () => {
     assert.ok(!formatRun(base, 11).includes('理由'));
   });
 
+  test('formatRun: an undetermined verdict with exit 0 says that exit 0 is not a pass (R9); only then', () => {
+    const base = { session: SID, reportPath: '/r/report.html', verdict: 'undetermined' as const, skipped: 3, tallies: null, error: null, because: null };
+    assert.match(formatRun(base, 0), /^结论是 undetermined（有 3 步不能重放），退出码 0 不代表通过$/m);
+    assert.ok(!formatRun({ ...base, verdict: 'pass', skipped: 0 }, 0).includes('不代表通过'));
+    assert.ok(!formatRun({ ...base, skipped: 0 }, 0).includes('不代表通过'));
+    assert.ok(!formatRun(base, 20).includes('不代表通过'));
+  });
+
   test('run with no file, two files or an unknown option is a usage error; run --name with a bad name is refused before open', async () => {
     await withRig({}, async (r) => {
       for (const args of [['run'], ['run', 'a.json', 'b.json'], ['run', put(good()), '--nope'], ['run', put(good()), '--name']]) {
