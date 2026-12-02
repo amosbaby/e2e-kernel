@@ -461,10 +461,18 @@ test('a declaration without an operation covers the address but not a mutation o
   const ctx = ctxOf({ declared: [decl('POST', `${API}/items/*`, null)] });
   const at = (body: string | null, o: Partial<RequestInfo> = {}) => req({ method: 'POST', url: `${API}/items/7`, contentType: JSON_CT, body, ...o });
   allowedAs(policy.decide(at(j({ name: 'x' })), ctx), 'declared');
-  for (const bodyUnreadable of [false, true]) blocked(policy.decide(at(null, { bodyUnreadable }), ctx), 'method');   // R24：读不到体就不知道它写了什么
+  // 读不到体（没有体，或流式上传：驱动分不清）：人声明了这个非 GraphQL 地址，它的无体写照样放行；GraphQL 路径上不放（见下一条）
+  for (const bodyUnreadable of [false, true]) allowedAs(policy.decide(at(null, { bodyUnreadable }), ctx), 'declared');
   blocked(policy.decide(at(j({ query: 'mutation{a}' })), ctx), 'graphql-mutation');
   blocked(policy.decide(at(pqBody(HASH_A)), ctx), 'persisted-query');
   blocked(policy.decide(at(j({ name: 'x' }), { method: 'DELETE' }), ctx), 'method');
+});
+
+test('R24: on a graphql path a write whose body could not be read is not covered by a declaration without operation', () => {
+  for (const bodyUnreadable of [false, true]) {
+    blocked(policy.decide(atGql(null, { bodyUnreadable }), gqlNoOp), 'method');
+    blocked(policy.decide(atGql(null, { bodyUnreadable }), ctxOf({ declared: [decl('POST', `${API}/graphql`, null)], readPosts: [ep('POST', `${API}/graphql`)] })), 'method');
+  }
 });
 
 test('a declaration with an operation still does not cover a write whose body could not be read', () => {
@@ -565,7 +573,7 @@ test('R2: only graphql paths are reclassified: the same persisted-looking JSON o
   allowedAs(policy.decide(at(j({ id: 'abc', variables: {} })), ctx), 'declared');
   allowedAs(policy.decide(at(j({ documentId: 'abc' })), ctx), 'declared');
   allowedAs(policy.decide(at(j({ name: 'x' })), ctx), 'declared');
-  blocked(policy.decide(at(null), ctx), 'method');   // R24：读不到体的写不走不带 operation 的声明
+  allowedAs(policy.decide(at(null), ctx), 'declared');   // R24 收窄：非 GraphQL 路径上读不到体的写仍归不带 operation 的声明
 });
 
 test('R2: what a declaration without an operation still covers: queries, shorthand and batches of queries, and a declared operation still covers its mutation', () => {

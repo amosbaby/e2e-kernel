@@ -118,7 +118,9 @@ const anyMatch = (list: readonly Endpoint[], req: RequestInfo): boolean => list.
 function declaredHit(req: RequestInfo, declared: readonly Declaration[], mutationOnly: boolean): boolean {
   if (isPersistedOnly(req.body)) return false;   // 只带哈希的持久化查询：文档看不到，operationName 是客户端自报的，任何声明都不覆盖
   const kind = graphqlKind(req.body, req.contentType, req.url);
-  const bodyKnown = req.body !== null;
+  // R24：读不到体（body 为 null）的非安全方法写，只在非 GraphQL 路径上归不带 operation 的声明（人声明了这个地址，它的无体写照样放行）；
+  // GraphQL 路径上看不到体就不知道是不是 mutation，不放。
+  const bodyKnown = req.body !== null || !pathIsGraphql(req.url);
   const restUnknown = kind === 'unknown' && !pathIsGraphql(req.url) && !/\bmutation\b/.test(req.body ?? '');
   return declared.some((d) => {
     if (mutationOnly && d.operation === null) return false;
@@ -128,7 +130,6 @@ function declaredHit(req: RequestInfo, declared: readonly Declaration[], mutatio
     } catch {
       return false;
     }
-    // R24：读不到体的非安全方法写（body 为 null）不走不带 operation 的声明：看不到体就不知道它写了什么。
     return d.operation === null ? bodyKnown && (kind === null || kind === 'query' || restUnknown) : operationsAre(req.body, d.operation);
   });
 }
