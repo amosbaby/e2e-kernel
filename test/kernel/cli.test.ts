@@ -1192,6 +1192,16 @@ test('doctor kernel-version: a different commit fails; an unknown commit on eith
   assert.equal((await kernelVersionCheck('0.1.0', build({ commit: null }))).ok, true);
 });
 
+test('doctor kernel-version: a malformed build from the kernel is treated as no build (version only) and never throws', async () => {
+  const bad: unknown[] = [null, 'x', 7, [], {}, { features: '2' }, { features: null }, { features: 1.5 }, { features: PROTOCOL_FEATURES - 1, commit: 'zzz' },
+    { features: PROTOCOL_FEATURES - 1, commit: 12 }, { features: PROTOCOL_FEATURES - 1, commit: 'ABCDEF012345' }, { features: PROTOCOL_FEATURES - 1, commit: 'abcdef01234' }];
+  for (const b of bad) {
+    const c = await kernelVersionCheck('0.1.0', b as KernelBuild);
+    assert.equal(c.ok, true, JSON.stringify(b)); assert.equal(c.detail, '0.1.0', JSON.stringify(b));
+  }
+  assert.equal((await kernelVersionCheck('0.0.9', null as unknown as KernelBuild)).ok, false, 'the version still decides');
+});
+
 test('doctor kernel-version: an old kernel without build (same version) is ok; a different version still fails', async () => {
   const c = await kernelVersionCheck('0.1.0', undefined);
   assert.equal(c.ok, true); assert.equal(c.detail, '0.1.0');

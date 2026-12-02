@@ -153,6 +153,15 @@ async function kernelChecks(home: Home, selfCmd: string): Promise<Check[]> {
   ];
 }
 
+// 内核回的 build 形状不对（不是对象、features 不是整数、commit 既不是 null 也不是 12 位小写十六进制）就当它没有 build：只比版本号，不抛错。
+function validBuild(v: unknown): StatusResult['build'] | null {
+  if (typeof v !== 'object' || v === null) return null;
+  const b = v as Record<string, unknown>;
+  if (typeof b['features'] !== 'number' || !Number.isInteger(b['features'])) return null;
+  if (b['commit'] !== null && (typeof b['commit'] !== 'string' || !/^[0-9a-f]{12}$/.test(b['commit']))) return null;
+  return v as StatusResult['build'];
+}
+
 // 版本号不同就是不一致；内核报了 build 时再比协议功能数和提交号（旧内核没有 build，只比版本号）。
 // 提交号只在两边都读得到时比：读不到（没有 .git）不算偏差。
 function kernelVersionCheck(status: StatusResult, selfCmd: string): Check {
@@ -160,8 +169,8 @@ function kernelVersionCheck(status: StatusResult, selfCmd: string): Check {
   const mine = kernelVersion();
   const restart = `停掉内核后重新运行 ${selfCmd} start`;
   if (status.version !== mine) return { name, ok: false, detail: `内核 ${status.version}，CLI ${mine}`, fix: restart };
-  const b = status.build as StatusResult['build'] | undefined;
-  if (b === undefined) return { name, ok: true, detail: status.version };
+  const b = validBuild(status.build);
+  if (b === null) return { name, ok: true, detail: status.version };
   if (b.features < PROTOCOL_FEATURES) {
     return { name, ok: false, detail: `内核比这个 CLI 旧（协议功能 ${b.features}，CLI ${PROTOCOL_FEATURES}）`, fix: restart };
   }

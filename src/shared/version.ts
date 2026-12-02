@@ -30,7 +30,8 @@ const REF_NAME = /^refs\/[A-Za-z0-9._/-]+$/;
 function readSmallFile(path: string): string | null {
   let fd: number;
   try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    // O_NONBLOCK：路径被换成没人写的 FIFO 时 open 不会永久阻塞；随后的 isFile() 把它拒掉。
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch {
     return null;
   }

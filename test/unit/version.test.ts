@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -184,4 +185,33 @@ test('readBuildInfo: builtAt is the mtime of the dist entry file, null without i
     utimesSync(join(s.dir, 'dist/cli/main.js'), when, when);
     assert.equal(readBuildInfo(s.dir).builtAt, '2026-12-01T08:09:10.000Z');
   } finally { s.cleanup(); }
+});
+
+// FIFO：open 在没人写的 FIFO 上会一直阻塞。放进子进程里跑，卡住时 5 秒后被杀，测试照样得出结果。
+function readInChild(repo: string): { timedOut: boolean; out: string } {
+  const entry = new URL('../../src/shared/version.ts', import.meta.url).href;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import { readBuildInfo } from ${JSON.stringify(entry)}; process.stdout.write(JSON.stringify(readBuildInfo(${JSON.stringify(repo)})));`],
+  { timeout: 5000, encoding: 'utf8' });
+  return { timedOut: r.error !== undefined, out: r.stdout };
+}
+
+test('readBuildInfo: a FIFO in place of HEAD, a ref file, packed-refs or commondir gives null and does not block', () => {
+  for (const fifo of ['HEAD', 'refs/heads/x', 'packed-refs', 'commondir']) {
+    const s = scratch();
+    try {
+      put(join(s.dir, '.git/HEAD'), 'ref: refs/heads/x\n');
+      put(join(s.dir, '.git/refs/heads/x'), `${SHA}\n`);
+      put(join(s.dir, '.git/packed-refs'), `${SHA} refs/heads/x\n`);
+      put(join(s.dir, '.git/commondir'), '.\n');
+      rmSync(join(s.dir, '.git', fifo));
+      if (fifo === 'refs/heads/x') put(join(s.dir, '.git/HEAD'), 'ref: refs/heads/x\n');
+      execFileSync('mkfifo', [join(s.dir, '.git', fifo)], { timeout: 5000 });
+      const r = readInChild(s.dir);
+      assert.equal(r.timedOut, false, `${fifo} as a FIFO blocked the read`);
+      // HEAD / ref 文件 / commondir 是 FIFO 时读不到提交；packed-refs 是 FIFO 但松散 ref 在，照样读得到。
+      const expected = fifo === 'packed-refs' ? COMMIT(SHA) : fifo === 'commondir' ? COMMIT(SHA) : null;
+      assert.equal((JSON.parse(r.out) as { commit: string | null }).commit, expected, fifo);
+    } finally { s.cleanup(); }
+  }
 });
