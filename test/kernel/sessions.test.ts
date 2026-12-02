@@ -879,8 +879,6 @@ test('denied for a different change within 60 seconds of the last refusal says i
 
 test('a dialog that cannot be shown is needs-human (22) with the reason; a dialog nobody answers asks again on the retry', async () => {
   const { sm: sm1 } = setupGate(noDialog);
-  await assert.rejects(sm1.open({ url: RO }), isCode('wait-approval'));
-  await settleDialog();
   await assert.rejects(sm1.open({ url: RO }), (e: E2kError) => e.code === 'needs-human' && e.message.includes('规则改了但弹不出批准框：内核以 --no-dialogs 启动') && e.next === '在有桌面的终端里起内核');
   await assert.rejects(sm1.loginBegin({ url: LOGIN_URL }), isCode('needs-human'));
   let shown = 0;
@@ -2960,9 +2958,7 @@ test('declared writes: the record of asked sets stays bounded: a dialog that can
   const c = setupDecl(noDialog);
   const { session } = await openAt(c, 'many');
   const attempt = (i: number) => c.sm.step({ session, ops: SNAP, allow: [{ method: 'POST', url: `${D_URL}/${i}` }] });
-  await assert.rejects(attempt(0), isCode('wait-approval'));    // 第一次有框在排队（真的 pending）
-  await settleDialog();                                          // 框弹不出：待批表删了它
-  for (let i = 1; i <= 50; i++) await assert.rejects(attempt(i), isCode('needs-human'));
+  for (let i = 0; i <= 50; i++) await assert.rejects(attempt(i), isCode('needs-human'));   // 第一次就是 22：弹不出的框不入队
   assert.deepEqual(askedSizes(c.sm), []);
 });
 
@@ -3578,9 +3574,7 @@ test('a headless kernel refuses login with needs-human (22): no window is opened
 
 test('a login on an unlisted host with no dialog available is needs-human (22): the window is never opened and nothing is stored', async () => {
   const { sm, fake, store } = setupGate(noDialog, null, undefined, true);
-  await assert.rejects(sm.loginBegin({ url: NEW_URL }), isCode('wait-approval'));
-  await settleDialog();
-  for (let i = 0; i < 2; i++) await assert.rejects(sm.loginBegin({ url: NEW_URL }), (e: E2kError) => e.code === 'needs-human' && /弹不出确认框：内核以 --no-dialogs 启动/.test(e.message) && e.next === '在有桌面的终端里起内核');
+  for (let i = 0; i < 3; i++) await assert.rejects(sm.loginBegin({ url: NEW_URL }), (e: E2kError) => e.code === 'needs-human' && /弹不出确认框：内核以 --no-dialogs 启动/.test(e.message) && e.next === '在有桌面的终端里起内核');
   assert.equal(openedPages(fake), 0);
   assert.deepEqual(store.get().hostModes, {});
 });

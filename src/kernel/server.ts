@@ -306,6 +306,7 @@ function serve(o: KernelOptions, server: Server, log: KernelLog, pidFile: string
   // 唯一组装 SessionDeps 的地方（批准记录已在 startKernel 里读好）。
   const modes = createRulesResolver(home.rulesFile, store);
   const dialog = o.dialog ?? osascriptDialog();
+  dialog.prepare?.();   // 提前问 launchctl：弹不出框的内核，第一次要批准的 ask 就能直接回 22
   const sessions = new SessionManager({
     driver: trackInstances(driver, instances), home, modes, store, policy,
     idleMs: o.idleMs ?? DEFAULT_IDLE_MS, keepRuns: o.keepRuns ?? DEFAULT_KEEP_RUNS, now: () => new Date(),

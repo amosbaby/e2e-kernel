@@ -540,8 +540,11 @@ test('open and login on changed rules: denied is exit 2, a kernel started withou
       const f = new FakeDriver({ pages: pages() });
       const kk = await startKernel({ focus: noFocus, home: h.home, driver: f, dialog });
       try {
-        assert.equal(await main(['open', 'http://localhost:5173/'], io({ env: h.env })), 21);
-        await sleep(5);
+        // 弹不出框的内核第一次就是 22；有框的先 21，人拒绝之后再来才是 2
+        if (want === 2) {
+          assert.equal(await main(['open', 'http://localhost:5173/'], io({ env: h.env })), 21);
+          await sleep(5);
+        }
         const open = io({ env: h.env }); assert.equal(await main(['open', 'http://localhost:5173/'], open), want);
         const login = io({ env: h.env, isTTY: true }); assert.equal(await main(['login', 'http://localhost:5173/login.html'], login), want);
         assert.equal(f.openPages().length, 0);
@@ -1444,14 +1447,15 @@ test('login on an unlisted host picked "不允许" in two steps: the window open
   });
 });
 
-test('login on an unlisted host: cancel is exit 2 and a kernel without dialogs is exit 22, both on the first retry; neither opens a window', async () => {
+test('login on an unlisted host: cancel is exit 2 after one retry; a kernel without dialogs is exit 22 at once with no wait and no prompt line; neither opens a window', async () => {
   for (const [dialog, want, text] of [[fakeDialog(choosingMode('不登录')), 2, /人取消了这次登录/], [noDialog, 22, /弹不出确认框/]] as const) {
     await withChoiceKernel(dialog, async (h, f) => {
       const t = io({ env: h.env, isTTY: true });
       assert.equal(await main(['login', NEW_LOGIN], t), want);
-      assert.deepEqual(t.clockLog.slept, [2000]);
+      const noBox = want === 22;
+      assert.deepEqual(t.clockLog.slept, noBox ? [] : [2000]);
       assert.match(t.errText(), text);
-      assert.equal((t.outText().match(PROMPT_RE) ?? []).length, 1);
+      assert.equal((t.outText().match(PROMPT_RE) ?? []).length, noBox ? 0 : 1);
       assert.equal(f.calls.filter((c) => c.method === 'openPage').length, 0);
     });
   }

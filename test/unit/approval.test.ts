@@ -209,6 +209,49 @@ test('osascriptDialog.close() with nothing open is harmless, and a box that fini
   d.close?.(); d.close?.();
 });
 
+test('noDialog and headlessDialog know up front that they cannot show: the first ask is unavailable and nothing is queued or shown', async () => {
+  assert.equal(noDialog.unavailable?.(), '内核以 --no-dialogs 启动');
+  assert.equal(headlessDialog.unavailable?.(), '内核以 --headless 启动，没有人在桌面前');
+  for (const [dialog, why] of [[noDialog, '内核以 --no-dialogs 启动'], [headlessDialog, '内核以 --headless 启动，没有人在桌面前']] as const) {
+    const a = new Approvals(dialog, () => {}, { now: clock().now });
+    assert.deepEqual(a.ask('k', 'rules', req(), APPROVE), { status: 'unavailable', why });
+    assert.equal(a.stateOf('k'), undefined);
+  }
+});
+
+test('osascriptDialog: unavailable() is null before prepare() and until launchctl answers; a non-Aqua answer makes it the reason, Aqua keeps it null', async () => {
+  for (const [name, want] of [['Background', '当前不在图形登录会话里，弹不了框'], ['Aqua', null], [null, '当前不在图形登录会话里，弹不了框']] as const) {
+    let answer: (n: string | null) => void = () => {};
+    let asked = 0;
+    const d = osascriptDialog({ exec: async () => ({ stdout: '' }), managerName: () => { asked++; return new Promise((r) => { answer = r; }); } });
+    assert.equal(d.unavailable?.(), null, 'before prepare');
+    assert.equal(asked, 0);
+    d.prepare?.();
+    d.prepare?.();
+    assert.equal(asked, 1, 'asked once');
+    assert.equal(d.unavailable?.(), null, 'launchctl has not answered yet');
+    answer(name);
+    await sleepTick();
+    assert.equal(d.unavailable?.(), want);
+  }
+  const failing = osascriptDialog({ exec: async () => ({ stdout: '' }), managerName: async () => { throw new Error('x'); } });
+  failing.prepare?.();
+  await sleepTick();
+  assert.equal(failing.unavailable?.(), '当前不在图形登录会话里，弹不了框');
+});
+
+test('osascriptDialog: a box requested while launchctl is still answering is not started when close() comes first', async () => {
+  let answer: (n: string | null) => void = () => {};
+  let execs = 0;
+  const d = osascriptDialog({ exec: async () => { execs++; return { stdout: 'button returned:允许, gave up:false\n' }; }, managerName: () => new Promise((r) => { answer = r; }) });
+  const shown = d.show(req());
+  await sleepTick();
+  d.close?.();
+  answer('Aqua');
+  assert.deepEqual(await shown, { kind: 'unavailable', why: '内核正在停止' });
+  assert.equal(execs, 0, 'osascript was never started');
+});
+
 test('headlessDialog is always unavailable and says why', async () => {
   assert.deepEqual(await headlessDialog.show(req()), { kind: 'unavailable', why: '内核以 --headless 启动，没有人在桌面前' });
 });
@@ -441,14 +484,14 @@ test('an approved entry past its ttl is asked again; one within it is still appr
   const m = manualDialog();
   const a = new Approvals(m.dialog, () => {}, { now: c.now });
   const TTL = 5 * 60_000;
-  assert.equal(a.ask('d', 'deny', req(), APPROVE, { ttlMs: TTL }).status, 'pending');
+  assert.equal(a.ask('d', 'deny-open', req(), APPROVE, { ttlMs: TTL }).status, 'pending');
   assert.equal(a.ask('plain', 'rules', req(), APPROVE).status, 'pending');
   await m.release({ kind: 'button', button: '允许' });
   await m.release({ kind: 'button', button: '允许' });
   c.advance(TTL - 1);
-  assert.deepEqual(a.ask('d', 'deny', req(), APPROVE, { ttlMs: TTL }), { status: 'approved', button: '允许' });
+  assert.deepEqual(a.ask('d', 'deny-open', req(), APPROVE, { ttlMs: TTL }), { status: 'approved', button: '允许' });
   c.advance(2);   // 批准之后过了 ttl 还没被 forget
-  assert.equal(a.ask('d', 'deny', req(), APPROVE, { ttlMs: TTL }).status, 'pending', 'expired: asked again');
+  assert.equal(a.ask('d', 'deny-open', req(), APPROVE, { ttlMs: TTL }).status, 'pending', 'expired: asked again');
   assert.equal(a.stateOf('d'), 'showing');
   assert.equal(m.seen.length, 3, 'a second box for the same key');
   assert.deepEqual(a.ask('plain', 'rules', req(), APPROVE), { status: 'approved', button: '允许' });   // 没给 ttl 的不过期
@@ -518,17 +561,34 @@ test('a denied entry does not expire with the ttl', async () => {
   const c = clock();
   const m = manualDialog();
   const a = new Approvals(m.dialog, () => {}, { now: c.now });
-  a.ask('d', 'deny', req(), APPROVE, { ttlMs: 1000 });
+  a.ask('d', 'deny-open', req(), APPROVE, { ttlMs: 1000 });
   await m.release({ kind: 'button', button: '不允许' });
   c.advance(10 * 60_000);
-  assert.deepEqual(a.ask('d', 'deny', req(), APPROVE, { ttlMs: 1000 }), { status: 'denied', cooling: false });
+  assert.deepEqual(a.ask('d', 'deny-open', req(), APPROVE, { ttlMs: 1000 }), { status: 'denied', cooling: false });
   assert.equal(m.seen.length, 1);
 });
 
-test('the kinds deny and borrow are accepted', () => {
+test('the kinds deny-open, deny-writes, deny-login and borrow are accepted', () => {
   const a = new Approvals(fakeDialog(), () => {}, { now: clock().now });
-  assert.equal(a.ask('x', 'deny', req(), APPROVE).status, 'pending');
+  assert.equal(a.ask('x', 'deny-open', req(), APPROVE).status, 'pending');
+  assert.equal(a.ask('x2', 'deny-writes', req(), APPROVE).status, 'pending');
+  assert.equal(a.ask('x3', 'deny-login', req(), APPROVE).status, 'pending');
   assert.equal(a.ask('y', 'borrow', req(), APPROVE).status, 'pending');
+});
+
+test('cooling is per deny kind: a refused deny-open does not cool deny-writes or deny-login, but cools deny-open', async () => {
+  const c = clock();
+  const m = manualDialog();
+  const a = new Approvals(m.dialog, () => {}, { now: c.now });
+  a.ask('o1', 'deny-open', req(), APPROVE);
+  await m.release({ kind: 'button', button: '不允许' });
+  c.advance(30_000);
+  assert.deepEqual(a.ask('o2', 'deny-open', req(), APPROVE), { status: 'denied', cooling: true });
+  assert.equal(a.ask('w1', 'deny-writes', req(), APPROVE).status, 'pending');
+  assert.equal(m.seen.length, 2, 'the deny-writes box is shown');
+  await m.release({ kind: 'button', button: '不允许' });
+  assert.equal(a.ask('l1', 'deny-login', req(), APPROVE).status, 'pending');
+  assert.equal(m.seen.length, 3);
 });
 
 test('Approvals: a different kind queued behind a denial is still shown', async () => {

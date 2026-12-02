@@ -477,7 +477,7 @@ export class SessionManager {
         '', '拒绝：不打开（默认）', '只读：这次会话里只放行读', ...(canWrite ? ['可写：只放行上面的清单'] : [])],
       buttons: canWrite ? ['拒绝', '只读', '可写'] : ['拒绝', '只读'], defaultButton: '拒绝', timeoutSec: APPROVAL_TIMEOUT_SEC,
     };
-    const asked = approvals.ask(key, 'deny', request, canWrite ? ['只读', '可写'] : ['只读'], { ttlMs: DENY_TTL_MS });
+    const asked = approvals.ask(key, 'deny-open', request, canWrite ? ['只读', '可写'] : ['只读'], { ttlMs: DENY_TTL_MS });
     switch (asked.status) {
       case 'pending':
         throw pendingError(asked.id, '打开不允许的域名');
@@ -919,7 +919,7 @@ export class SessionManager {
     if (pending.length === 0) return none;
     const key = `deny-writes:${sha256(JSON.stringify([s.id, s.name, top, pending.map(declarationKey)]))}`;
     s.denyWriteKeys.add(key);
-    const asked = approvals.ask(key, 'deny', this.writesRequest(s, top, pending, true), ['放行'], { ttlMs: DENY_TTL_MS });
+    const asked = approvals.ask(key, 'deny-writes', this.writesRequest(s, top, pending, true), ['放行'], { ttlMs: DENY_TTL_MS });
     switch (asked.status) {
       case 'pending':
         return { ...none, error: pendingError(asked.id, '放行写请求的声明（不允许的域名）') };
@@ -1170,7 +1170,7 @@ export class SessionManager {
       lines: [`要在不允许的域名上打开登录窗口：${host}（profile ${profile}）`, '窗口里这个域名按只读算：写请求会被拦下。', '', '拒绝：不打开（默认）', '登录：打开登录窗口，由你来操作'],
       buttons: ['拒绝', '登录'], defaultButton: '拒绝', timeoutSec: APPROVAL_TIMEOUT_SEC,
     };
-    const asked = approvals.ask(key, 'deny', request, ['登录'], { ttlMs: DENY_TTL_MS });
+    const asked = approvals.ask(key, 'deny-login', request, ['登录'], { ttlMs: DENY_TTL_MS });
     switch (asked.status) {
       case 'pending':
         throw pendingError(asked.id, '在不允许的域名上登录');

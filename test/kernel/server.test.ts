@@ -145,6 +145,18 @@ test('serves status; socket and pid file are 0600 inside a 0700 home', async () 
   assert.equal(readFileSync(home.pidFile, 'utf8').trim(), String(process.pid));
 });
 
+test('the kernel calls dialog.prepare() once as it starts, and a dialog that reports itself unavailable makes the first rules approval needs-human (22)', async () => {
+  let prepared = 0;
+  const dialog = { show: fakeDialog().show, prepare: () => { prepared++; }, unavailable: () => '测试里没有桌面' };
+  const h = tmpHome();
+  writeFileSync(h.rulesFile, JSON.stringify({ version: 1, rules: [{ match: 'localhost', mode: 'default' }] }));
+  await started({ home: h, driver: new FakeDriver({ pages: pages() }), dialog });
+  assert.equal(prepared, 1);
+  const r = await call(h, 'open', { url: 'http://localhost:5173/' });
+  assert.ok(!r.ok);
+  assert.equal(r.error.code, 'needs-human');
+});
+
 test('status lists every profile: default first, then the real directories under profiles, nothing created and no link followed', async () => {
   mkdirSync(home.profilesDir, { recursive: true, mode: 0o700 });
   for (const n of ['zeta', 'admin@t1', 'admin']) mkdirSync(join(home.profilesDir, n), { mode: 0o700 });

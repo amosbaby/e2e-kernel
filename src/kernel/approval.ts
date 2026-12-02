@@ -9,7 +9,9 @@ import { E2kError } from '../shared/errors.ts';
 export interface DialogRequest { title: string; lines: string[]; buttons: string[]; defaultButton: string; timeoutSec: number }
 export type DialogResult = { kind: 'button'; button: string } | { kind: 'timeout' } | { kind: 'unavailable'; why: string };
 // close：内核停止时收掉还开着的框（osascript 子进程杀掉），之后再来的 show 一律弹不出。没有可收的实现可以不给。
-export interface Dialog { show(r: DialogRequest): Promise<DialogResult>; close?(): void }
+// unavailable：现在就知道弹不出框时返回原因（同步），否则 null；Approvals.ask 在入队前先问，弹不出就第一次 ask 就是 unavailable。
+// prepare：内核起来后立即调一次，让实现把慢的探测（launchctl）提前做完，之后 unavailable 才答得出。
+export interface Dialog { show(r: DialogRequest): Promise<DialogResult>; close?(): void; unavailable?(): string | null; prepare?(): void }
 
 export type ExecFn = (file: string, args: string[], o: { timeout: number; signal?: AbortSignal }) => Promise<{ stdout: string }>;
 
@@ -83,10 +85,16 @@ function isUserCancel(e: unknown): boolean {
   return killed !== true && typeof stderr === 'string' && /\(-128\)|User canceled/i.test(stderr);
 }
 
+const NO_GUI = '当前不在图形登录会话里，弹不了框';
+const NO_DIALOGS = '内核以 --no-dialogs 启动';
+const HEADLESS = '内核以 --headless 启动，没有人在桌面前';
+
 export function osascriptDialog(o: { exec?: ExecFn; managerName?: () => Promise<string | null> } = {}): Dialog {
   const exec = o.exec ?? defaultExec;
   const managerName = o.managerName ?? defaultManagerName;
-  let aqua: Promise<boolean> | undefined;   // 第一次 show 前问一次 launchctl，之后沿用
+  let aqua: Promise<boolean> | undefined;   // 问一次 launchctl（prepare 或第一次 show 发起），之后沿用
+  let inAqua: boolean | undefined;           // aqua 的结果，没回来之前是 undefined
+  const probe = (): Promise<boolean> => (aqua ??= managerName().then((n) => n === 'Aqua', () => false).then((v) => { inAqua = v; return v; }));
   const open = new Set<AbortController>();   // 还开着的框；close 时全部中止（杀 osascript，框就消失）
   let closed = false;
   return {
@@ -94,10 +102,12 @@ export function osascriptDialog(o: { exec?: ExecFn; managerName?: () => Promise<
       closed = true;
       for (const c of open) c.abort();
     },
+    prepare() { void probe(); },
+    unavailable() { return inAqua === false ? NO_GUI : null; },
     async show(r) {
       if (closed) return { kind: 'unavailable', why: '内核正在停止' };
-      aqua ??= managerName().then((n) => n === 'Aqua', () => false);
-      if (!(await aqua)) return { kind: 'unavailable', why: '当前不在图形登录会话里，弹不了框' };
+      if (!(await probe())) return { kind: 'unavailable', why: NO_GUI };
+      if (closed) return { kind: 'unavailable', why: '内核正在停止' };   // 等 launchctl 的时候内核开始停了：不再起 osascript
       if (shapeProblem(r) !== null) return { kind: 'unavailable', why: '对话框请求不合法' };
       // argv 顺序：正文、标题、默认按钮、秒数、各按钮名。`--` 之后的内容不会被当成 osascript 的选项。
       const args = [...SCRIPT_LINES.flatMap((l) => ['-e', l]), '--', r.lines.join('\n'), r.title, r.defaultButton, String(r.timeoutSec), ...r.buttons];
@@ -122,14 +132,16 @@ export function osascriptDialog(o: { exec?: ExecFn; managerName?: () => Promise<
 }
 
 export const noDialog: Dialog = {
-  show: async () => ({ kind: 'unavailable', why: '内核以 --no-dialogs 启动' }),
+  show: async () => ({ kind: 'unavailable', why: NO_DIALOGS }),
+  unavailable: () => NO_DIALOGS,
 };
 // 无头内核（e2k start --headless）：没有人在桌面前，批准一律弹不出，和 --no-dialogs 同一个失败关闭的方向，只是原因写对。
 export const headlessDialog: Dialog = {
-  show: async () => ({ kind: 'unavailable', why: '内核以 --headless 启动，没有人在桌面前' }),
+  show: async () => ({ kind: 'unavailable', why: HEADLESS }),
+  unavailable: () => HEADLESS,
 };
 
-export type ApprovalKind = 'rules' | 'writes' | 'login' | 'deny' | 'borrow' | 'record';
+export type ApprovalKind = 'rules' | 'writes' | 'login' | 'deny-open' | 'deny-writes' | 'deny-login' | 'borrow' | 'record';
 export type ApprovalState =
   | { status: 'approved'; button: string }
   | { status: 'denied'; cooling: boolean }
@@ -196,6 +208,8 @@ export class Approvals {
       }
     }
     if (this.broken !== null) return { status: 'unavailable', why: this.broken };
+    const gone = this.dialog.unavailable?.() ?? null;   // 已知弹不出框：不入队，第一次就是 unavailable
+    if (gone !== null) return { status: 'unavailable', why: gone };
     const last = this.lastDenied.get(kind);
     if (last !== undefined && t - last < COOLING_MS) return { status: 'denied', cooling: true };
     if (this.showing === null && this.shownRecently(t) >= RATE_MAX_SHOWN) return { status: 'unavailable', why: '弹框太频繁，请人看一下' };
