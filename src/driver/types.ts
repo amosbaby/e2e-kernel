@@ -70,6 +70,9 @@ export interface RequestInfo {
   // 探测失败或超时都是 null。
   // 内核只在它严格等于 false 时才记请求体（失败关闭）。
   fromLoginForm: boolean | null;
+  // 方法不是 GET/HEAD、body 读不到（null），而请求头表明有体：为 true。只用于记录和日后诊断；写策略对 body === null 的写一律失败关闭，
+  // 不看这个字段（R24）。
+  bodyUnreadable: boolean;
 }
 
 export type Decision =

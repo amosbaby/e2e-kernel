@@ -10,7 +10,7 @@ const JSON_CT = 'application/json';
 const j = (v: unknown): string => JSON.stringify(v);
 const req = (o: Partial<RequestInfo> = {}): RequestInfo => ({
   id: 'r1', pageId: 'p1', openerPageId: null, method: 'GET', url: 'http://localhost/api', resourceType: 'fetch',
-  isNavigation: false, topFrame: false, topUrl: 'http://localhost/', initiatorUrl: 'http://localhost/', contentType: null, body: null, fromLoginForm: null, ...o,
+  isNavigation: false, topFrame: false, topUrl: 'http://localhost/', initiatorUrl: 'http://localhost/', contentType: null, body: null, fromLoginForm: null, bodyUnreadable: false, ...o,
 });
 const post = (body: string | null, contentType: string | null = JSON_CT, o: Partial<RequestInfo> = {}): RequestInfo =>
   req({ method: 'POST', url: 'http://localhost/graphql', contentType, body, ...o });
@@ -285,8 +285,13 @@ function allowedAs(v: ReturnType<typeof ro>, by: string): void {
 
 test('a read-POST endpoint lets a POST through without following redirects and says why', () => {
   allowedAs(policy.decide(searchPost(j({ term: 'x' })), readPostCtx), 'read-post');
-  allowedAs(policy.decide(searchPost(null), readPostCtx), 'read-post');
   allowedAs(policy.decide(searchPost('term=x', { contentType: 'application/x-www-form-urlencoded' }), readPostCtx), 'read-post');
+});
+
+// R24：读不到体的写失败关闭。bodyUnreadable 只是记录用的，判不判得准都不影响这里。
+test('a read-POST endpoint does not cover a write whose body could not be read', () => {
+  for (const bodyUnreadable of [false, true]) blocked(policy.decide(searchPost(null, { bodyUnreadable }), readPostCtx), 'method');
+  blocked(policy.decide(searchPost(null, { method: 'PUT' }), readPostCtx), 'method');
 });
 
 test('a read-POST endpoint is matched exactly: method, origin, path shape, and any query string means no match', () => {
@@ -456,10 +461,18 @@ test('a declaration without an operation covers the address but not a mutation o
   const ctx = ctxOf({ declared: [decl('POST', `${API}/items/*`, null)] });
   const at = (body: string | null, o: Partial<RequestInfo> = {}) => req({ method: 'POST', url: `${API}/items/7`, contentType: JSON_CT, body, ...o });
   allowedAs(policy.decide(at(j({ name: 'x' })), ctx), 'declared');
-  allowedAs(policy.decide(at(null), ctx), 'declared');
+  for (const bodyUnreadable of [false, true]) blocked(policy.decide(at(null, { bodyUnreadable }), ctx), 'method');   // R24：读不到体就不知道它写了什么
   blocked(policy.decide(at(j({ query: 'mutation{a}' })), ctx), 'graphql-mutation');
   blocked(policy.decide(at(pqBody(HASH_A)), ctx), 'persisted-query');
   blocked(policy.decide(at(j({ name: 'x' }), { method: 'DELETE' }), ctx), 'method');
+});
+
+test('a declaration with an operation still does not cover a write whose body could not be read', () => {
+  const ctx = ctxOf({ declared: [decl('POST', `${API}/items/*`, 'Save')] });
+  const v = policy.decide(req({ method: 'POST', url: `${API}/items/7`, contentType: JSON_CT, body: null, bodyUnreadable: false }), ctx);
+  assert.equal(v.decision.action, 'fulfill');
+  assert.notEqual(v.reason, null);
+  assert.equal(v.allowedBy, null);
 });
 
 test('a declaration with an operation covers non-mutation requests only when they name it too; a bad declaration matches nothing', () => {
@@ -552,7 +565,7 @@ test('R2: only graphql paths are reclassified: the same persisted-looking JSON o
   allowedAs(policy.decide(at(j({ id: 'abc', variables: {} })), ctx), 'declared');
   allowedAs(policy.decide(at(j({ documentId: 'abc' })), ctx), 'declared');
   allowedAs(policy.decide(at(j({ name: 'x' })), ctx), 'declared');
-  allowedAs(policy.decide(at(null), ctx), 'declared');
+  blocked(policy.decide(at(null), ctx), 'method');   // R24：读不到体的写不走不带 operation 的声明
 });
 
 test('R2: what a declaration without an operation still covers: queries, shorthand and batches of queries, and a declared operation still covers its mutation', () => {

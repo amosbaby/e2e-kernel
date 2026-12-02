@@ -434,7 +434,7 @@ export class FakeDriver implements Driver {
     const inst = page?.owner ?? this.running(instanceIndex);
     const info: RequestInfo = {
       id: `r${++this.requestSeq}`, openerPageId: page?.openerId ?? null, resourceType: 'fetch', isNavigation: false,
-      topFrame: true, topUrl: page?.url ?? null, initiatorUrl: null, contentType: null, body: null, fromLoginForm: false, ...r,
+      topFrame: true, topUrl: page?.url ?? null, initiatorUrl: null, contentType: null, body: null, fromLoginForm: false, bodyUnreadable: false, ...r,
     };
     // 没指定发起页地址就照真驱动取：顶层导航是页面此刻的 http(s) 地址（不是导航目标），其他请求和 topUrl 一样。
     if (r.initiatorUrl === undefined) {

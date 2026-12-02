@@ -352,3 +352,27 @@ M2a 的实测（Playwright 1.65.1，`test/browser/playwright-driver.test.ts` 里
 | 浏览器级 CDP 的 `Target.targetCreated`（带 `openerId`） | **先于** route handler 约 2–4 毫秒，6 次里 6 次如此（再加最初一次共 7 次） |
 
 结论：靠 Playwright 的接口认不出；用浏览器级的 `Target.targetCreated.openerId` 可以在请求到达前知道「刚开了一个由 X 页打开的目标」，再把紧接着的、拿不到 frame 的导航请求归给 X 所属的会话。但这是靠事件先后和时间窗口的启发式：两个会话同时开弹窗时分不清（只能失败关闭），而且先后顺序没有任何文档保证。`deny` 是安全边界，不适合建在没有保证的顺序上，所以**没有实现**，Known gap 保持。要做的话，前提是接受「同时有多个未归属弹窗时仍然拦」。限制：只测了无头，没测有头。
+
+## 13. 读不到的请求体（M4 任务 6，2026-12-02）
+
+问题：驱动把「没有请求体」和「读不到请求体」都给成 `body: null`。只读模式下，URL 命中 `readPosts` 的 POST 因此会被当成读放行，记录里也没有请求体。要知道 Chromium 对 Blob、File 体的实际表现，才能定 `RequestInfo.bodyUnreadable` 的判据。
+
+用本机页面、无头 Chromium（Playwright 自带，159.0.8154.6）、`context.route` 实测，页面对一个同源地址发 POST，路由直接应答 200：
+
+| 请求体 | `postDataBuffer()` | `headers()['content-type']` | `allHeaders()['content-type']` | `content-length`（`headers()`、`allHeaders()`） |
+|---|---|---|---|---|
+| `new Blob(['x'], { type: 'application/json' })` | `x`（原文） | `application/json` | `application/json` | 都没有 |
+| `new Blob(['{"query":"mutation{a}"}'])`（无类型） | 原文 | 没有 | 没有 | 都没有 |
+| `new File(['abc'], 'a.txt')` | `abc`（原文） | 没有 | 没有 | 都没有 |
+| `Uint8Array`、`FormData`（带 Blob 文件）、XHR 发 Blob | 原文 | 随体而定 | 同左 | 都没有 |
+| 没有体的 `fetch(url, { method: 'POST' })` | `null` | 没有 | 没有 | 都没有 |
+| `ReadableStream` 体（`duplex: 'half'`） | `null` | 没有 | 没有 | 都没有 |
+
+结论：
+- 这个 Chromium 里，Blob、File 的体在路由里读得到，`body` 是原文；读不到的只有流式上传。S14 的担心（Blob 体变成 `null`）在这个版本上不成立，但不能靠它：别的版本或别的内核可能不同。
+- 请求头里**看不到 `content-length`**（`headers()` 和 `allHeaders()` 都没有，普通字符串体也没有），`content-type` 只在页面设了类型时才有，所以没法用头判断「有体但读不到」。`bodyUnreadable` 的判据因此退成「方法不是 GET/HEAD，且 `postDataBuffer()` 为 `null`」：流式上传和真没有体的写都是 true。
+- 写策略不靠这个字段拦（R24）：只读模式下，非安全方法、`body === null` 的请求，不走读型 POST，也不走不带 operation 的放行声明。测试 `a Blob body is reported as unreadable or as its bytes` 守着这些实测值。
+
+## 14. 弹窗里原生表单提交的 `initiatorUrl`（M4 任务 6，2026-12-02）
+
+内核按 `initiatorUrl` 定弹窗里顶层导航的模式（`hostOf(req.initiatorUrl ?? req.topUrl ?? req.url)`），所以要确认：从弹窗页自己提交一个原生表单，路由里这个请求的 `initiatorUrl` 就是弹窗页已提交的地址。无头 Chromium 实测（`window.open` 开出一个带 `<form method=post>` 的本机页，点提交）：`initiatorUrl` 等于弹窗页自己的地址，`pageId` 是弹窗的页，`isNavigation` 和 `topFrame` 为真。测试 `a native form POST from inside a popup carries the popup page as its initiatorUrl` 守着。

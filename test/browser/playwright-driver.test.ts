@@ -129,6 +129,43 @@ test('capabilities follow the measured facts', { timeout: 60_000 }, () => {
   assert.equal(driver.name, 'playwright');
 });
 
+// R16：只有缺省的 Playwright Chromium 实测过跨进程 iframe 和原生表单提交；别的浏览器自检不验这两项，不能报 covered。
+test('a non-default browser reports cross-process iframes and native form submit as unknown', { timeout: 60_000 }, () => {
+  const other = createTestDriver({ browser: { path: chromium.executablePath() } });
+  assert.equal(other.browser?.provider, 'custom');
+  assert.deepEqual(other.capabilities, {
+    networkInterception: true,
+    crossProcessIframes: 'unknown',
+    nativeFormSubmit: 'unknown',
+    sharesUserProfile: false,
+    sharedWorkers: 'covered',
+    canHeadless: true,
+    selectorDialect: 'playwright',
+  });
+  assert.equal(driver.capabilities.crossProcessIframes, 'covered');
+  assert.equal(driver.capabilities.nativeFormSubmit, 'covered');
+});
+
+// R16：自检里 Service Worker 注册被禁的判据是 register() resolve 一个 undefined，而且没有注册生成；reject、resolve 出别的东西、留下注册都算没禁住。
+test('the interception self-check fails when service worker registration rejects, resolves with something, or leaves a registration', { timeout: 120_000 }, async () => {
+  const stub = await driver.launch({ name: 'selfcheck', userDataDir: makeTmp('e2k-pw-') });
+  try {
+    const check = (): Promise<string[]> => (stub as unknown as { conformanceCheck(): Promise<string[]> }).conformanceCheck();
+    assert.deepEqual(await check(), []);   // 驱动自己装的脚本：过
+    // 后装的初始化脚本盖过驱动装的那段，等于换了一个「注册没被禁」的浏览器。
+    await stub.addInitScript(`ServiceWorkerContainer.prototype.register = () => Promise.reject(new Error('refused'));`);
+    assert.deepEqual(await check(), ['Service Worker 注册没有被禁']);
+    await stub.addInitScript(`ServiceWorkerContainer.prototype.register = async () => ({ scope: '/' });`);
+    assert.deepEqual(await check(), ['Service Worker 注册没有被禁']);
+    await stub.addInitScript(`ServiceWorkerContainer.prototype.register = async () => undefined; ServiceWorkerContainer.prototype.getRegistrations = async () => [{}];`);
+    assert.deepEqual(await check(), ['Service Worker 注册没有被禁']);
+    await stub.addInitScript(`ServiceWorkerContainer.prototype.register = async () => undefined; ServiceWorkerContainer.prototype.getRegistrations = async () => [];`);
+    assert.deepEqual(await check(), []);   // resolve 出 undefined 而且没有注册：过
+  } finally {
+    await stub.stop();
+  }
+});
+
 // SharedWorker 发出的请求不经 context.route（docs/m0-findings.md §9.9），所以驱动在所有页面里把它删掉。
 test('SharedWorker is gone from the page, so it cannot make a write that bypasses routing', { timeout: 60_000 }, async () => {
   await page.goto(server.origin + '/shared-worker.html');
@@ -451,6 +488,56 @@ test('request handler sees writes with bodies and can block them', { timeout: 60
   await page.fill('#new-item', 'Delta'); await page.click('[data-testid="add"]'); await settle();
   const post = seen.find(r => r.method === 'POST' && r.url.endsWith('/api/items'))!;
   assert.match(post.body!, /"name":"Delta"/); assert.equal(post.contentType, 'application/json');
+});
+
+// S14：Blob、File 做请求体时 route 里读不读得到？实测值记在 docs/m0-findings.md §13。bodyUnreadable 的判据由这里的实测定：
+// 请求头里看不到 content-length，所以是「不是 GET/HEAD 而 postDataBuffer 为 null」。
+test('a Blob body is reported as unreadable or as its bytes', { timeout: 60_000 }, async () => {
+  const sendAll = `(async () => {
+    const post = (body, extra) => fetch('/blob-sink', { method: 'POST', body, ...extra }).catch(() => 0);
+    await post(new Blob(['x'], { type: 'application/json' }));
+    await post(new Blob(['{"query":"mutation{a}"}']));
+    await post(new File(['abc'], 'a.txt'));
+    await post(undefined);
+    await post(new ReadableStream({ start(c) { c.enqueue(new Uint8Array([1])); c.close(); } }), { duplex: 'half' });
+    return 1;
+  })()`;
+  // 1) 经驱动：body 和 bodyUnreadable。
+  decide = (r) => r.url.endsWith('/blob-sink') ? { action: 'fulfill', status: 200, contentType: 'text/plain', body: 'ok' } : { action: 'continue' };
+  await page.evaluate(sendAll);
+  await until(() => seen.filter(r => r.url.endsWith('/blob-sink')).length >= 5);
+  const sunk = seen.filter(r => r.url.endsWith('/blob-sink'));
+  assert.equal(sunk[0]!.body, 'x'); assert.equal(sunk[0]!.contentType, 'application/json'); assert.equal(sunk[0]!.bodyUnreadable, false);
+  assert.equal(sunk[1]!.body, '{"query":"mutation{a}"}'); assert.equal(sunk[1]!.contentType, null); assert.equal(sunk[1]!.bodyUnreadable, false);
+  assert.equal(sunk[2]!.body, 'abc'); assert.equal(sunk[2]!.bodyUnreadable, false);
+  // 没有体的 POST 和流式上传：体是 null，判据只能把它们都记成读不到
+  assert.deepEqual([sunk[3]!.body, sunk[3]!.bodyUnreadable], [null, true]);
+  assert.deepEqual([sunk[4]!.body, sunk[4]!.bodyUnreadable], [null, true]);
+  // GET、HEAD 没有体是正常的
+  seen = [];
+  await page.evaluate(`fetch('/blob-sink', { method: 'GET' }).then(() => fetch('/blob-sink', { method: 'HEAD' })).catch(() => 0)`);
+  await until(() => seen.filter(r => r.url.endsWith('/blob-sink')).length >= 2);
+  assert.deepEqual(seen.filter(r => r.url.endsWith('/blob-sink')).map(r => r.bodyUnreadable), [false, false]);
+  // 2) 原生 Playwright：请求头里到底看得到什么（判据的依据）。
+  const browser = await chromium.launch();
+  try {
+    const raw = await browser.newPage();
+    const seenRaw: { body: string | null; contentType: string | undefined; contentLength: [string | undefined, string | undefined] }[] = [];
+    await raw.route('**/*', async (route) => {
+      const r = route.request();
+      if (!r.url().endsWith('/blob-sink')) { await route.fulfill({ contentType: 'text/html', body: '<title>x</title>' }); return; }
+      const buf = r.postDataBuffer();
+      seenRaw.push({ body: buf === null ? null : buf.toString('utf8'), contentType: r.headers()['content-type'], contentLength: [r.headers()['content-length'], (await r.allHeaders())['content-length']] });
+      await route.fulfill({ status: 200, body: 'ok' });
+    });
+    await raw.goto(server.origin + '/index.html');
+    await raw.evaluate(sendAll);
+    assert.equal(seenRaw.length, 5);
+    assert.deepEqual(seenRaw.slice(0, 2).map(r => [r.body, r.contentType]), [['x', 'application/json'], ['{"query":"mutation{a}"}', undefined]]);
+    for (const r of seenRaw) assert.deepEqual(r.contentLength, [undefined, undefined], 'content-length is not visible in route: if this changes, the bodyUnreadable criterion can use it');
+  } finally {
+    await browser.close();
+  }
 });
 
 test('fromLoginForm: true on a page with a password field, false without one, null without a body', { timeout: 60_000 }, async () => {
@@ -920,6 +1007,21 @@ test('popup requests carry their opener; a popup closing itself fires Page.onClo
   await until(() => closed === 1);
 });
 
+// 内核按弹窗里顶层导航的 initiatorUrl 定它的模式（R5）：从弹窗页里原生提交表单，请求的 initiatorUrl 必须是这个弹窗页自己已提交的地址。
+test('a native form POST from inside a popup carries the popup page as its initiatorUrl', { timeout: 60_000 }, async () => {
+  await page.evaluate(`window.open('/form.html'); 1`);
+  await until(() => opened.length === 1);
+  const [popup] = opened[0]!;
+  await untilEval(popup, `location.pathname === '/form.html' && document.readyState === 'complete'`);
+  seen = [];
+  await popup.click('#submit-form');
+  await until(() => seen.some(r => r.method === 'POST' && r.url.endsWith('/api/form')));
+  const post = seen.find(r => r.method === 'POST' && r.url.endsWith('/api/form'))!;
+  assert.equal(post.isNavigation, true); assert.equal(post.topFrame, true);
+  assert.equal(post.pageId, popup.id);
+  assert.equal(post.initiatorUrl, server.origin + '/form.html');
+});
+
 test('location reports the url, title, frames and popups', { timeout: 60_000 }, async () => {
   await page.goto(server.origin + '/popup.html');
   await page.click('#open-popup');
@@ -1032,6 +1134,36 @@ test('describe: a label, or text inside it, is judged by the field it controls',
   assert.deepEqual(await info('#t-bare-text'), [false, 'other']);
   // describe 里看到的 stable 仍是调用方给的目标本身
   assert.deepEqual((await page.describe('#sp')).stable, { selector: '#sp', via: 'given' });
+});
+
+// S15：describe 的密码判定不能被页面改写原型、getter、属性读取的手段骗过。
+test('describe still says isPassword when the page patches what an in-page check would rely on', { timeout: 60_000 }, async () => {
+  await page.goto(server.origin + '/login.html');
+  await page.evaluate(`(() => {
+    document.body.insertAdjacentHTML('beforeend', '<input id="t-ac" type="text" autocomplete="current-password"><label id="t-wrap"><span id="t-wrap-text">Code</span> <input type="text" autocomplete="one-time-code"></label>');
+    Object.defineProperty(HTMLInputElement.prototype, 'type', { get() { return 'text'; }, configurable: true });
+    Element.prototype.getAttribute = () => null;
+    Element.prototype.closest = () => null;
+    Element.prototype.matches = () => false;
+    Object.defineProperty(HTMLLabelElement.prototype, 'control', { get() { return null; }, configurable: true });
+    Object.defineProperty(HTMLLabelElement.prototype, 'htmlFor', { get() { return ''; }, configurable: true });
+  })()`);
+  assert.equal(await page.evaluate(`document.getElementById('pw').type`), 'text');   // 补丁生效了
+  const flag = async (sel: string) => (await page.describe(sel)).isPassword;
+  assert.equal(await flag('#pw'), true);
+  assert.equal(await flag('#t-ac'), true);
+  assert.equal(await flag('#lab'), true);
+  assert.equal(await flag('#sp'), true);
+  assert.equal(await flag('#t-wrap'), true);
+  assert.equal(await flag('#t-wrap-text'), true);
+  assert.equal(await flag('input[name="user"]'), false);
+});
+
+// 判不准就判 true：label 的 for 在子 frame 里，主 frame 的 locator 查不到它指向的元素。
+test('describe: a label with a for inside a child frame is judged a password field, since the target cannot be looked up', { timeout: 60_000 }, async () => {
+  await page.goto(server.origin + '/index.html');
+  await page.evaluate(`new Promise(res => { const f = document.createElement('iframe'); f.srcdoc = '<label id="l" for="x">Name</label><input id="x" type="text">'; f.onload = () => res(1); document.body.append(f); })`);
+  assert.equal((await page.describe('iframe >> internal:control=enter-frame >> #l')).isPassword, true);
 });
 
 test('snapshot honours depth', { timeout: 60_000 }, async () => {

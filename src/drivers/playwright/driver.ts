@@ -264,6 +264,35 @@ async function probePageForPasswordField(page: PwPage): Promise<PasswordProbe> {
   }
 }
 
+// fill 的目标（照 Playwright 的 follow-label，label 或 label 里的文字实际填的是它关联的输入框）是不是密码框。
+// 全部用 locator 数：它们跑在 Playwright 自己的隔离环境里，页面改写不了 DOM 的 getter 和原型方法（对照 collectElementInfo）。
+// 判 true 的情形：目标自己匹配 PASSWORD_FIELD_SELECTOR；目标在 label 里，label 里面包着匹配的输入框，或 label 的 for 指向匹配的元素。
+// 往保守处判：拿不准一律 true（失败关闭）——label 的 for 不在主 frame 里能查的范围内、for 的值怪到没法拼成选择器、locator 抛错。
+async function targetIsPassword(page: PwPage, loc: Locator): Promise<boolean> {
+  try {
+    const pw = page.locator(PASSWORD_FIELD_SELECTOR);
+    if ((await loc.and(pw).count()) > 0) return true;
+    const labels = loc.locator('xpath=ancestor-or-self::label');
+    const n = await labels.count();
+    for (let i = 0; i < n; i++) {
+      const label = labels.nth(i);
+      if ((await label.locator(PASSWORD_FIELD_SELECTOR).count()) > 0) return true;
+      const forId = await label.getAttribute('for');
+      if (forId === null || forId === '') continue;
+      // for 指向的元素在 label 所在的 frame 里；这里只查得了主 frame（连子 frame 里的 label 带 for 的，一并保守）。
+      const handle = await label.elementHandle();
+      const inMain = handle !== null && (await handle.ownerFrame()) === page.mainFrame();
+      await handle?.dispose().catch(() => {});
+      if (!inMain || /[\u0000-\u001f\u007f]/.test(forId)) return true;
+      const byId = page.locator(`[id="${forId.replace(/["\\]/g, '\\$&')}"]`);
+      if ((await byId.and(pw).count()) > 0) return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 // 统一写法 → Playwright 的 Locator：引用 → getByRef；role=…[name="…"] → getByRole（我们自己解析）；其余 → locator。
 function locate(page: PwPage, target: Target): Locator {
   if (isRef(target)) return page.getByRef(target);
@@ -273,8 +302,9 @@ function locate(page: PwPage, target: Target): Locator {
 }
 
 // 在页面里对一个元素取值（作为函数交给 locator.evaluate 序列化，所以必须自成一体：不引用这个文件里的任何东西）。
-// 得到的是 stableCandidates 要的 ElementInfo（取自目标本身），外加 fill 实际会填的那个元素是不是密码框、是哪一类。
-function collectElementInfo(el: Element): { info: ElementInfo; isPassword: boolean; kind: 'text-input' | 'textarea' | 'other' } {
+// 得到的是 stableCandidates 要的 ElementInfo（取自目标本身），外加 fill 实际会填的那个元素是哪一类。
+// 它跑在页面的主世界，页面能改写它用到的原型方法：只有「不影响安全」的东西能从这里取；是不是密码框由 targetIsPassword 判（R16）。
+function collectElementInfo(el: Element): { info: ElementInfo; kind: 'text-input' | 'textarea' | 'other' } {
   const norm = (v: string): string => v.replace(/\s+/g, ' ').trim();
   const tag = el.localName;
   const type = el instanceof HTMLInputElement ? el.type : '';
@@ -332,7 +362,7 @@ function collectElementInfo(el: Element): { info: ElementInfo; isPassword: boole
 
   // fill 实际会填的元素：照 Playwright 的 follow-label 重定向算。目标不是 input、textarea、select 或 contenteditable 时，
   // 先换成最近的按钮类祖先；还不是可交互的控件，就换成所在 <label> 的 control。所以 label、label 里的文字、
-  // text=… 选中的文字，实际填的都是那个 label 关联的输入框。isPassword 和 kind 都按这个元素判断。
+  // text=… 选中的文字，实际填的都是那个 label 关联的输入框。kind 按这个元素判断。
   let filled: Element = el;
   if (!el.matches('input, textarea, select') && (el as HTMLElement).isContentEditable !== true) {
     filled = el.closest('button, [role=button], [role=checkbox], [role=radio]') ?? el;
@@ -342,15 +372,8 @@ function collectElementInfo(el: Element): { info: ElementInfo; isPassword: boole
     const control = filled.closest('label')?.control;
     if (control) filled = control;
   }
-  // 往保守处判：type=password，或 autocomplete 里有密码类的词（「显示密码」之后的输入框常是 type=text 加 current-password）。
-  const looksPassword = (e: Element | null | undefined): boolean => e !== null && e !== undefined && (
-    (e instanceof HTMLInputElement && e.type === 'password')
-    || (e.getAttribute('autocomplete') ?? '').toLowerCase().split(/\s+/).some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code'));
-
   return {
     info: { testId: el.getAttribute('data-testid'), id: el.id === '' ? null : el.id, role, name, cssPath },
-    // 目标本身、实际会填的元素、目标所在 label 的 control，任何一个像密码框都算密码框。
-    isPassword: looksPassword(el) || looksPassword(filled) || looksPassword(el.closest('label')?.control),
     // 只有这两类认得出的输入框是 text-input / textarea；contenteditable、role=textbox 等一律 other。
     kind: filled instanceof HTMLTextAreaElement ? 'textarea'
       : filled instanceof HTMLInputElement && ['text', 'email', 'search', 'tel', 'url', 'number'].includes(filled.type) ? 'text-input'
@@ -678,7 +701,8 @@ class PlaywrightPage implements Page {
   describe(target: Target): Promise<Described> {
     return this.run(async () => {
       const loc = (await this.resolve(target, false)).first();
-      const { info, isPassword, kind } = await loc.evaluate(collectElementInfo);
+      const { info, kind } = await loc.evaluate(collectElementInfo);
+      const isPassword = await targetIsPassword(this.page, loc);   // 页面读不到、改不了的判定（跑在 Playwright 自己的环境里）
       if (!isRef(target)) return { stable: { selector: target, via: 'given' as const }, isPassword, kind };
       if (target.startsWith('f')) return { stable: null, isPassword, kind };
       return { stable: await this.firstStable(loc, info), isPassword, kind };
@@ -868,12 +892,17 @@ class PlaywrightInstance implements Instance, Host {
       const got = await page.evaluate(`(async () => {
         const r = {};
         try { r.fetch = await (await fetch('/x')).text(); } catch (e) { r.fetch = 'error'; }
-        try { await navigator.serviceWorker.register('/sw.js'); r.sw = (await navigator.serviceWorker.getRegistrations()).length; } catch (e) { r.sw = 0; }
+        try {
+          const reg = await navigator.serviceWorker.register('/sw.js');
+          r.swReturned = reg === undefined ? 'nothing' : 'something';
+          r.sw = (await navigator.serviceWorker.getRegistrations()).length;
+        } catch (e) { r.swReturned = 'threw'; r.sw = 0; }
         r.shared = typeof SharedWorker;
         return r;
-      })()`) as { fetch?: unknown; sw?: unknown; shared?: unknown };
+      })()`) as { fetch?: unknown; sw?: unknown; swReturned?: unknown; shared?: unknown };
       if (got.fetch !== '{"selftest":"fulfilled"}') failures.push('请求拦截对子资源不生效');
-      if (got.sw !== 0) failures.push('Service Worker 注册没有被禁');
+      // 被禁的注册是「resolve 一个 undefined，而且没有注册生成」（BLOCK_SERVICE_WORKERS_SCRIPT）；reject 或 resolve 出别的东西都不是我们装的那段脚本在管（R16）。
+      if (got.swReturned !== 'nothing' || got.sw !== 0) failures.push('Service Worker 注册没有被禁');
       if (got.shared !== 'undefined') failures.push('SharedWorker 没有被删');
     } catch (e) {
       failures.push(`自检页打不开或脚本跑不了（${(e instanceof Error ? e.message : String(e)).replace(/\s+/g, ' ').slice(0, 160)}）`);
@@ -1215,6 +1244,9 @@ class PlaywrightInstance implements Instance, Host {
       contentType: request.headers()['content-type'] ?? null,
       body: post === null ? null : post.subarray(0, MAX_BODY_BYTES).toString('utf8'),
       fromLoginForm,
+      // 实测（docs/m0-findings.md §10）：Chromium 里 Blob、File、字节数组的体 route 里都读得到；请求头里看不到 content-length，
+      // 所以判据只能是「不是 GET/HEAD 而 postDataBuffer 为 null」（流式上传、真没有体的写都会是 true）。
+      bodyUnreadable: post === null && !['GET', 'HEAD'].includes(request.method().toUpperCase()),
     };
   }
 
@@ -1294,7 +1326,7 @@ class PlaywrightInstance implements Instance, Host {
 
 class PlaywrightDriver implements Driver {
   readonly name = 'playwright';
-  readonly capabilities: Capabilities = { ...CAPABILITIES };
+  readonly capabilities: Capabilities;
   readonly browser: BrowserInfo;
   private readonly counters: Counters = { page: 0, request: 0 };
   private readonly reportListenerError: (e: unknown) => void;
@@ -1306,6 +1338,11 @@ class PlaywrightDriver implements Driver {
   constructor(opts: DriverOptions) {
     // 选的浏览器不合格（路径检查、找不到预置）在这里抛 usage，内核还没启动。
     this.provider = resolveProvider(opts.browser);
+    // 跨进程 iframe 和原生表单提交的覆盖只在缺省的 Playwright Chromium 上实测过（docs/m0-findings.md §4）；换了浏览器内核，
+    // 自检（conformanceCheck）不验这两项，不能照抄成 covered（R16）。
+    this.capabilities = this.provider.id === DEFAULT_PROVIDER
+      ? { ...CAPABILITIES }
+      : { ...CAPABILITIES, crossProcessIframes: 'unknown', nativeFormSubmit: 'unknown' };
     this.executablePath = opts.executablePath ?? this.provider.executable;
     this.browser = {
       provider: this.provider.id, label: this.provider.label, honorsNoStartupWindow: this.provider.honorsNoStartupWindow,

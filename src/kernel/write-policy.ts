@@ -118,6 +118,7 @@ const anyMatch = (list: readonly Endpoint[], req: RequestInfo): boolean => list.
 function declaredHit(req: RequestInfo, declared: readonly Declaration[], mutationOnly: boolean): boolean {
   if (isPersistedOnly(req.body)) return false;   // 只带哈希的持久化查询：文档看不到，operationName 是客户端自报的，任何声明都不覆盖
   const kind = graphqlKind(req.body, req.contentType, req.url);
+  const bodyKnown = req.body !== null;
   const restUnknown = kind === 'unknown' && !pathIsGraphql(req.url) && !/\bmutation\b/.test(req.body ?? '');
   return declared.some((d) => {
     if (mutationOnly && d.operation === null) return false;
@@ -127,7 +128,8 @@ function declaredHit(req: RequestInfo, declared: readonly Declaration[], mutatio
     } catch {
       return false;
     }
-    return d.operation === null ? kind === null || kind === 'query' || restUnknown : operationsAre(req.body, d.operation);
+    // R24：读不到体的非安全方法写（body 为 null）不走不带 operation 的声明：看不到体就不知道它写了什么。
+    return d.operation === null ? bodyKnown && (kind === null || kind === 'query' || restUnknown) : operationsAre(req.body, d.operation);
   });
 }
 
@@ -158,7 +160,8 @@ function decideReadonly(req: RequestInfo, ctx: PolicyCtx): PolicyVerdict {
   // application/graphql 的体是一份文档，不是 JSON：也算 GraphQL。
   const isDoc = (req.contentType ?? '').split(';')[0]!.trim().toLowerCase() === 'application/graphql';
   // graphqlKind 是 unknown（截断的体、multipart 上传、/graphql 路径上的怪体……）也不当读型 POST：拿不准是不是 GraphQL，就当它是。
-  if (anyMatch(ctx.readPosts, req) && !looksGraphql(req.body) && !isDoc && graphqlKind(req.body, req.contentType, req.url) === null) return allow('read-post');
+  // R24：读不到体（body 为 null；安全方法无体已在②放行）时不走读型 POST：失败关闭，落到后面的判断（多数是 method）。
+  if (anyMatch(ctx.readPosts, req) && req.body !== null && !looksGraphql(req.body) && !isDoc && graphqlKind(req.body, req.contentType, req.url) === null) return allow('read-post');
   const hashes = persistedHashes(req.method, req.body, req.contentType);
   if (hashes !== null && ctx.persisted.some((p) => matchEndpoint(p.endpoint, req.method, req.url) && hashes.every((h) => p.hashes.includes(h)))) {
     return allow('persisted-query');

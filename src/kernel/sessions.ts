@@ -2119,7 +2119,7 @@ export class SessionManager {
     this.markFrozen(s, group, host, denied);
     const req: RequestInfo = {
       id: `hop${++this.hopSeq}`, pageId: null, openerPageId: null, method: 'GET', url, resourceType: 'document',
-      isNavigation: true, topFrame: true, topUrl: url, initiatorUrl: null, contentType: null, body: null, fromLoginForm: null,
+      isNavigation: true, topFrame: true, topUrl: url, initiatorUrl: null, contentType: null, body: null, fromLoginForm: null, bodyUnreadable: false,
     };
     const verdict: PolicyVerdict = { decision: { action: 'abort' }, reason: denied ? 'denied' : 'other-group', allowedBy: null };
     s.recorder.addRequest(req, verdict, { mode: this.sessionMode(s, []), targetMode: this.deps.modes.resolve(host ?? '') }, this.deps.now());
