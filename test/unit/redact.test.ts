@@ -704,10 +704,10 @@ test('redactDeep: a string leaf that is JSON text is judged by its keys', () => 
 
 test('isSensitiveKey: new credential names, split by non-alphanumerics and camel case', () => {
   for (const k of ['passphrase', 'passcode', 'pin', 'otp', 'mfa_code', 'totp', 'private_key', 'privateKey', 'accessKey', 'access_key', 'client_key',
-    'PHPSESSID', 'connect.sid', 'laravel_session', 'sessid', 'SAMLResponse', 'otp_code', 'one_time_code', 'userPin', 'user-pin', 'PIN', 'loginOtp'])
+    'PHPSESSID', 'connect.sid', 'laravel_session', 'sessid', 'SAMLResponse', 'otp_code', 'one_time_code', 'userPin', 'user-pin', 'PIN', 'loginOtp', 'OTPCode', 'MFACode', 'PINCode', 'userPINCode', 'accessKEY'])
     assert.ok(isSensitiveKey(k), k);
   for (const k of ['pinned', 'spinner', 'option', 'pinterest', 'name', 'value', 'code', 'state', 'compass', 'bypass', 'passed', 'optional',
-    'options', 'opt', 'pingUrl', 'mapping', 'Pinned', 'shipping', 'key', 'city'])
+    'options', 'opt', 'pingUrl', 'mapping', 'Pinned', 'PINNED', 'Pinterest', 'PINNERS', 'OPTIONS', 'shipping', 'key', 'city'])
     assert.ok(!isSensitiveKey(k), k);
 });
 

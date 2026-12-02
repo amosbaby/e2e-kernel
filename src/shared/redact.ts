@@ -31,8 +31,9 @@ export function isSensitiveKey(key: string): boolean {
   const k = key.toLowerCase();
   if (NOT_SENSITIVE.has(k)) return false;
   if (SENSITIVE_EXACT.has(k) || SENSITIVE_PARTS.some((p) => k.includes(p))) return true;
-  if (!/[^A-Za-z0-9]|[a-z0-9][A-Z]/.test(key)) return false;           // 只有一段：上面已经判完
-  return key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).some((seg) => SENSITIVE_EXACT.has(seg.toLowerCase()));
+  if (!/[^A-Za-z0-9]|[a-z0-9][A-Z]|[A-Z][A-Z][a-z]/.test(key)) return false;   // 只有一段：上面已经判完
+  // 驼峰：小写或数字接大写处切开，连续大写（缩写）后接 `大写小写` 时在缩写和下一个词之间切开（`OTPCode` 切成 `OTP`、`Code`）。
+  return key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).some((seg) => SENSITIVE_EXACT.has(seg.toLowerCase()));
 }
 
 function safeDecode(s: string): string {
