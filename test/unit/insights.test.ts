@@ -1,6 +1,7 @@
 import { afterEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { aggregateInsights } from '../../src/insights/aggregate.ts';
@@ -72,6 +73,49 @@ describe('the events directory stays inside the state dir and is never a symlink
     assert.equal(clearEvents(t.home), 1);                    // 删的是链接本身
     assert.equal(readFileSync(target, 'utf8'), seeded);      // 目标原样
     assert.deepEqual(readdirSync(dir), []);
+  });
+
+  // FIFO：open 在没人读（写）的 FIFO 上会一直阻塞。放进子进程里跑，卡住时 5 秒后被杀，测试照样得出结果。
+  // 子进程在写完后用固定退出码 7 结束：事件的读写不许改变所在命令的退出码。
+  function inChild(home: string, body: string): { timedOut: boolean; status: number | null; out: string } {
+    const src = (f: string): string => JSON.stringify(new URL(`../../src/insights/${f}`, import.meta.url).href);
+    const code = `import { appendEvent, makeEvent, readEvents } from ${src('events.ts')};
+import { recordCommand } from ${src('command.ts')};
+const home = { root: ${JSON.stringify(home)} };
+const now = new Date('2026-12-01T00:00:00Z');
+${body}
+process.exit(7);`;
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { timeout: 5000, encoding: 'utf8' });
+    return { timedOut: r.error !== undefined, status: r.status, out: r.stdout };
+  }
+
+  test('a FIFO in place of the events file: append and read return without blocking and write nothing; the exit code is untouched', () => {
+    for (const withReader of [false, true]) {
+      const t = tmpHome();
+      const dir = join(t.home.root, EVENTS_DIR);
+      mkdirSync(dir, { mode: 0o700 });
+      const fifo = join(dir, EVENTS_FILE);
+      execFileSync('mkfifo', [fifo], { timeout: 5000 });
+      // 有读端时 O_WRONLY 的 open 会成功：此时靠 fstat 拒绝，读端什么都收不到。
+      const reader = withReader ? openSync(fifo, constants.O_RDONLY | constants.O_NONBLOCK) : null;
+      try {
+        const r = inChild(t.home.root, `
+const ev = makeEvent('cmd', { cmd: 'step', exit: 0, dur_ms: 12 }, now);
+process.stdout.write(JSON.stringify([appendEvent(home, ev), readEvents(home, now).length]));
+recordCommand(home, process.env, { cmd: 'step', exit: 0, code: null, durMs: 1, session: null, usageMessage: null }, now);`);
+        assert.equal(r.timedOut, false, 'a FIFO blocked the events file I/O');
+        assert.equal(r.status, 7);
+        assert.equal(r.out, '[false,0]');
+        if (reader !== null) {
+          const buf = Buffer.alloc(64);
+          let got = 0;
+          try { got = readSync(reader, buf, 0, buf.length, null); } catch { /* EAGAIN：没有数据 */ }
+          assert.equal(got, 0, 'something was written into the FIFO');
+        }
+      } finally {
+        if (reader !== null) closeSync(reader);
+      }
+    }
   });
 
   test('the normal path still works: append, read back, clear', () => {

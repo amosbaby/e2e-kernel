@@ -175,8 +175,10 @@ export function appendEvent(home: Home, event: InsightEvent | null): boolean {
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
     }
-    const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW, 0o600);
+    // O_NONBLOCK：被换成 FIFO 时 open 不会永久阻塞（没读端得 ENXIO）；有读端时 open 会成功，靠 isFile() 拒掉，什么都不写。
+    const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
     try {
+      if (!fstatSync(fd).isFile()) return false;
       fchmodSync(fd, 0o600);
       writeSync(fd, `${JSON.stringify(event)}\n`);
     } finally {
@@ -191,7 +193,8 @@ export function appendEvent(home: Home, event: InsightEvent | null): boolean {
 function readCapped(dir: string, name: string): string {
   let fd: number;
   try {
-    fd = openSync(resolveInside(dir, name), constants.O_RDONLY | constants.O_NOFOLLOW);
+    // O_NONBLOCK：被换成 FIFO 时 open 不会永久阻塞；随后的 isFile() 把它拒掉。
+    fd = openSync(resolveInside(dir, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch {
     return '';
   }
