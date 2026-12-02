@@ -21,7 +21,7 @@ test('browserArgs controls the browser over a pipe: no TCP debugging port, no st
   assert.equal(args.filter((a) => a.startsWith('--user-data-dir')).length, 1);
 });
 
-test('browserArgs is headed unless asked otherwise: the kernel never passes headless, only the tests do', () => {
+test('browserArgs is headed unless asked otherwise: no headless switch by default, --headless=new only when headless is asked for', () => {
   assert.deepEqual(browserArgs('/tmp/p').filter((a) => /headless/i.test(a)), []);
   assert.deepEqual(browserArgs('/tmp/p', false).filter((a) => /headless/i.test(a)), []);
   const headless = browserArgs('/tmp/p', true);

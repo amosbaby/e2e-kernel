@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="380" viewBox="0 0 880 380" role="img" aria-labelledby="title desc">
 <title id="title">e2k architecture</title>
-<desc id="desc">An AI agent runs the e2k CLI; the CLI talks to a resident kernel over a local socket; the kernel drives one headed Chrome per profile over a pipe, asks a person through dialogs, and writes a report per session.</desc>
+<desc id="desc">An AI agent runs the e2k CLI; the CLI talks to a resident kernel over a local socket; the kernel drives one Chrome per profile over a pipe, asks a person through dialogs, and writes a report per session.</desc>
 <style>
   .bg { fill: #ffffff; stroke: #d0d7de; }
   .t { fill: #1f2328; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Helvetica, Arial, sans-serif; }
@@ -43,7 +43,7 @@
 <text class="t m" x="556" y="143.8" font-size="15" text-anchor="middle">domain rules · read-only</text>
 <text class="t m" x="556" y="164.8" font-size="15" text-anchor="middle">approvals · identity probe</text>
 <text class="t m" x="556" y="185.8" font-size="15" text-anchor="middle">records · redaction</text><rect class="box" x="720" y="84" width="136" height="74" rx="8" stroke-width="1.5"/><rect class="box" x="712" y="96" width="136" height="74" rx="8" stroke-width="1.5"/>
-<text class="t" x="780" y="127.8" font-size="15" text-anchor="middle">Headed Chrome</text>
+<text class="t" x="780" y="127.8" font-size="15" text-anchor="middle">Chrome</text>
 <text class="t m" x="780" y="148.8" font-size="15" text-anchor="middle">one per profile</text><rect class="yellow" x="188" y="270" width="170" height="70" rx="8" stroke-width="1.5"/>
 <text class="t" x="273" y="299.8" font-size="15" text-anchor="middle">Person</text>
 <text class="t m" x="273" y="320.8" font-size="15" text-anchor="middle">logs in · approves</text><rect class="green" x="700" y="262" width="156" height="86" rx="8" stroke-width="1.5"/>

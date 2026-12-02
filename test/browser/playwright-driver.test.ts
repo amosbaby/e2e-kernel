@@ -472,7 +472,7 @@ test('launch reports a browser that cannot be started as a DriverError without a
   assert.deepEqual(processesOf(dir), []);
 });
 
-// 内核自己的启动永远是有头的（browserArgs 默认不带 --headless，单元测试守着）；测试用的驱动默认无头（test-driver.ts），E2K_TEST_HEADED=1 时有头。
+// 内核缺省有头（browserArgs 默认不带 --headless，单元测试守着），人用 start --headless 才无头；测试用的驱动默认无头（test-driver.ts），E2K_TEST_HEADED=1 时有头。
 test('the browser is headed exactly when the test driver was asked to be (E2K_TEST_HEADED=1), and headless by default', { timeout: 60_000 }, async () => {
   const ua = await page.evaluate('navigator.userAgent');
   assert.equal(typeof ua, 'string');

@@ -2,25 +2,26 @@
 
 [English](README.md) | **简体中文**
 
-一个本机常驻的内核加一个 `e2k` 命令行，让 AI agent 在真实浏览器里做 e2e 验证。内核持有一个有头 Chromium，让会话跨多次 CLI 调用保持，记下 agent 做了什么、页面做了什么，最后写一份给人看的报告。
+一个本机常驻的内核加一个 `e2k` 命令行，让 AI agent 在真实浏览器里做 e2e 验证。内核持有一个 Chromium（缺省有头），让会话跨多次 CLI 调用保持，记下 agent 做了什么、页面做了什么，最后写一份给人看的报告。
 
 它不调用模型、不输入密码、不解验证码：**人来登录，agent 来验证。**
 
-- **真实的有头浏览器**：由 Playwright 驱动的 Chromium，每个登录 profile 一个浏览器。
+- **真实的浏览器**：由 Playwright 驱动的 Chromium，缺省有头，每个登录 profile 一个浏览器。人可以用 `start --headless` 起无头内核，只重放不需登录、不需批准的用例。
 - **你说只读就只读**：`rules.json` 把主机标成只读，在那里的写请求被拦下并记录。
 - **例外由人批准**：规则改动和声明要放行的写，都要等人在原生弹框里点一下。没有 `approve` 命令。
 - **要紧的域名可以设成不允许**：标成 `deny` 的主机（写在 `rules.json` 里，或人在新主机上第一次 `login` 时选），agent 不能自己打开，每次运行都要人批准（见 [Deny mode](docs/reference.md#deny-mode)）。
 - **存成用例，重跑**：`save-case` 把已 close 的会话导出成可重放的用例文件，`run` 不需要 agent 在场就能重跑（见 [Cases](docs/reference.md#cases)）。
 - **MCP 外壳**：`e2k mcp` 经标准输入输出提供同样的命令，给偏好 MCP 的 agent 用；没有登录、改规则和批准类工具（见 [MCP shell](docs/reference.md#mcp-shell)）。
+- **按需录制**：`open --record` 把会话录成视频和 trace，每次录制都要人批准（见 [Recording](docs/reference.md#recording)）。
 - **给人看的报告**：每个会话结束时生成 `report.html` 和 `result.json`，已脱敏。
 
 如果你是 AI agent，先读 [docs/agent-guide.md](docs/agent-guide.md)。完整参考见 [docs/reference.md](docs/reference.md)（英文）。
 
-![e2k 架构：agent → e2k CLI → 常驻内核 → 每个 profile 一个有头 Chrome；人负责登录和批准；每个会话结束时生成报告](docs/img/zh/architecture.svg)
+![e2k 架构：agent → e2k CLI → 常驻内核 → 每个 profile 一个 Chrome；人负责登录和批准；每个会话结束时生成报告](docs/img/zh/architecture.svg)
 
 ## 快速上手
 
-需要 macOS 图形登录会话（浏览器总是有头的）和 Node >= 24.12。浏览器缺省是 Playwright 自带的 Chromium；人启动内核时可以用 `--browser ego-lite` 或 `--browser-path <路径>` 换成另一个 Chromium 内核浏览器（见 [docs/reference.md](docs/reference.md)）。
+需要 macOS 图形登录会话（浏览器缺省有头；`start --headless` 只用于不需登录、不需批准的用例）和 Node >= 24.12。浏览器缺省是 Playwright 自带的 Chromium；人启动内核时可以用 `--browser ego-lite` 或 `--browser-path <路径>` 换成另一个 Chromium 内核浏览器（见 [docs/reference.md](docs/reference.md)）。
 
 ```sh
 npm install                     # 会经 prepare 脚本顺带构建 dist/
@@ -76,13 +77,14 @@ claude mcp add e2k -- node <repo>/bin/e2k.js mcp               # 或让任何 MC
 
 ## 状态与文档
 
-状态：M3（内核、CLI、只读模式、人工批准、域名组和 profile、身份探针、开会话不抢前台、`deny` 模式、`save-case` / `run`、MCP 外壳）。让 Claude Code 和 Codex CLI 真实地通过 MCP 外壳各跑一遍还是人工验收的一步；见 [MCP shell](docs/reference.md#mcp-shell) 和 [Not in this version](docs/reference.md#not-in-this-version)。
+状态：M4（内核、CLI、只读模式、人工批准、域名组和 profile、身份探针、开会话不抢前台、`deny` 模式、`save-case` / `run`、MCP 外壳、`start --headless`、人选的另一个 Chromium 内核浏览器、`open --record`）。让 Claude Code 和 Codex CLI 真实地通过 MCP 外壳各跑一遍还是人工验收的一步；见 [MCP shell](docs/reference.md#mcp-shell) 和 [Not in this version](docs/reference.md#not-in-this-version)。
 
 | 文档 | 内容 |
 |---|---|
 | [docs/agent-guide.md](docs/agent-guide.md) | 给 agent 的短说明：命令、字段、退出码 |
 | [docs/reference.md](docs/reference.md) | 完整参考（英文）：所有命令、操作、规则、批准、安全边界和已知限制 |
 | [docs/design.md](docs/design.md) | 设计与里程碑 |
+| [docs/rules.example.json](docs/rules.example.json) | 一份用到所有键的 `rules.json` 示例（只用示例主机） |
 | [docs/m0-findings.md](docs/m0-findings.md) | 设计背后的实测数据 |
 
 CLI 提示、文本输出和 `report.html` 是中文；字段名、op 名、`--json` 输出和退出码与语言无关。
@@ -91,9 +93,10 @@ CLI 提示、文本输出和 `report.html` 是中文；字段名、op 名、`--j
 
 ```sh
 npm run check         # 快，不开浏览器：类型检查、单元和内核测试、公开仓库扫描
-npm run check:all     # check 之后再跑有头 Chromium 测试（test:browser、test:e2e）；提 PR 前跑
-npm run test:browser  # 在真实有头 Chromium 里跑驱动测试
-npm run test:e2e      # 先构建，再在本地 fixture 上做端到端验收
+npm run check:all     # check 之后再跑真实 Chromium 的测试（test:browser、test:e2e）；提 PR 前跑
+npm run test:browser  # 在真实 Chromium 里跑驱动测试（缺省无头，窗口不会弹到最前面）
+npm run test:e2e      # 先构建，再在本地 fixture 上做端到端验收（同上）
+E2K_TEST_HEADED=1 npm run test:browser   # 想看浏览器：有头，和内核缺省的运行方式一样
 npm run m0            # 路由覆盖和 worker 探针；结果见 docs/m0-findings.md
 ```
 

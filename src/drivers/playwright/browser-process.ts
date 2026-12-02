@@ -65,7 +65,7 @@ export function createTargetParams(url: string, foreground: boolean): { url: str
   return { url, background: !foreground };
 }
 
-// headless：无头（--headless=new）。内核从不开它（登录要人在窗口里做，人也要看得见页面）；测试用它，免得跑测试时浏览器窗口弹到最前面。
+// headless：无头（--headless=new）。缺省有头（登录要人在窗口里做，人也要看得见页面）；只有人用 start --headless 起内核时才传 true（不需登录、不需批准的重放），测试的驱动缺省也用它，免得跑测试时浏览器窗口弹到最前面。
 export function browserArgs(userDataDir: string, headless = false): string[] {
   return [...BROWSER_SWITCHES, '--remote-debugging-pipe', '--no-startup-window', ...(headless ? ['--headless=new'] : []), `--user-data-dir=${userDataDir}`];
 }

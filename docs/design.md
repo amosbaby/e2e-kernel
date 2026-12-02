@@ -259,10 +259,10 @@ agent 面    CLI（主）      薄 MCP 壳      使用说明（一份短文档�
   - **trace 是 context 级的**，会录进这个实例上所有会话的页，所以 `视频和 trace` 要独占实例（实例上没有别的会话、登录页、在开的调用），录的期间别的 `open`、`login` 都是 busy；占不到 busy 但批准的答复留着。只录视频不占。
   - trace 不带 DOM 快照（快照里有输入框里的值）；`trace.network` 里仍有请求头和响应体，没法关，所以文件按机密对待（0600、在私有的记录目录里、随报告一起被清理）。视频和 trace 都不脱敏，`mask` 管不到。
   - **录制出错不拖垮会话**：开始和停止各限 30 秒，出错只记 `start.record.warnings`；任何收尾路径都先停录再关页；浏览器没了就保留磁盘上已有的视频，trace 存不了；内核被 SIGKILL 什么都保不住。
-  - **页面离开默认模式就停录**（`haltOnLeaving` / `haltRecordingIfLeft`，在 `onRequest` 里）：放行的请求会把页面带到非默认模式的主机上（顶层导航的目标、请求所在页——含弹窗——的顶层主机、会话的顶层主机和待定主机里任一个不是 default，规则中途改了也算），就先停视频、再停 trace、放掉 trace 的独占，导航最多等 10 秒（`RECORD_HOLD_MS`，测试用 `recordHoldMs` 缩短），等不到就中止这次导航（失败关闭，R14）：`goto` 触发的动作失败（退出 11），`click` 等触发的动作仍记 ok、页面不动，两种都把 `停录超时，导航被中止` 记进 `start.record.warnings`（去重）和这一批 step 的 `notices`（`recordNotices`）；已录的保留，`start.record.stopped` 记 `{ at, reason: 'left-default-mode', host }` 并写一条警告，之后不再重启。去不允许的主机的顶层导航即使被内核拦下也停录（页面没离开，但试图去了那里；`stopped.reason` 是 `denied-navigation`，不拖慢这个被拦的导航）；因别的原因被拦的导航（跨组）没加载那个主机，不停。停录只做一次（`recordStopping`），收尾不重复停。已知缺口：默认页上的脚本调用只读主机的 API 不是导航，不停，trace 的网络记录里会有那个响应；重定向落到只读主机要等地址被读到（下一次 step 末尾或页面的下一个请求）才发现。
+  - **页面离开默认模式就停录**（`haltOnLeaving` / `haltRecordingIfLeft`，在 `onRequest` 里）：放行的请求会把页面带到非默认模式的主机上（顶层导航的目标、请求所在页——含弹窗——的顶层主机、会话的顶层主机和待定主机里任一个不是 default，规则中途改了也算），就先停视频、再停 trace、放掉 trace 的独占，导航最多等 10 秒（`RECORD_HOLD_MS`，测试用 `recordHoldMs` 缩短），等不到就中止这次导航（失败关闭，R14）：`goto` 触发的动作失败（退出 11），`click` 等触发的动作仍记 ok、页面不动，两种都把 `停录超时，导航被中止` 记进 `start.record.warnings`（去重）和 step 的 `notices`（`recordNotices`：提示在 step 返回时一并给出，两次 step 之间发生的导航，提示出现在下一次 step 里）；已录的保留，`start.record.stopped` 记 `{ at, reason: 'left-default-mode', host }` 并写一条警告，之后不再重启。去不允许的主机的顶层导航即使被内核拦下也停录（页面没离开，但试图去了那里；`stopped.reason` 是 `denied-navigation`，不拖慢这个被拦的导航）；因别的原因被拦的导航（跨组）没加载那个主机，不停。停录只做一次（`recordStopping`），收尾不重复停。已知缺口：默认页上的脚本调用只读主机的 API 不是导航，不停，trace 的网络记录里会有那个响应；重定向落到只读主机要等地址被读到（下一次 step 末尾或页面的下一个请求）才发现。
   - 记录：`result.json` 的 `start.record`（`null` 或 `{ level, video, trace, warnings, stopped? }`，文件名是收尾时真的在的），`report.html` 的「录制」一节内嵌视频、给 trace 的打开方法。`save-case` 不受影响。
 - **截图不自动脱敏**：图里的内容没法按文字规则处理，已知敏感的元素由 agent 在 `screenshot` 里用 `mask` 遮住（每个遮罩目标至少要匹配一个元素，否则这次截图失败、不出图）；`mask` 只盖元素的包围盒。
-- 所有落盘和输出先脱敏：`Authorization`、cookie、token 形态的字符串（整个值像 token 的也算，路径除外）、邮箱（含 `%40` 编码的）、表单和 URL 参数解码后再判的值、自由文本里的 `password=…`、`"token":"…"`、`x-api-key: …` 这类头行和行中间的 `password: …`（含单引号、数字值）、实体或转义引号包着的参数值、URL 编码（最多三层）后才露出的秘密、配置里列出的敏感字段名。键名按非字母数字和驼峰边界切段再比（`otp_code`、`connect.sid`、`userPin`、`passphrase`、`PHPSESSID`、`private_key`、`SAMLResponse` 算，`pinned`、`spinner`、`option` 不算）；另外认：名字或键是敏感名的 name/value 对、HTML 标签里 `name` 敏感的 `value` 属性、字符串里嵌着的 JSON（最多三层，`eval` 结果里也一样）、数组和对象值、PEM 私钥块、按凭据命名的 XML 元素、multipart 体（只留字段名）、同址有 `state` 时的 OAuth `code` 参数。选择器（agent 给的目标、内核生成的稳定选择器）给 agent 的回应里原样保留，便于重放；写进 `result.json` 和 `report.html` 时同样过这些规则，命中的部分换成 `[REDACTED]`。
+- 所有落盘和输出先脱敏：`Authorization`、cookie、token 形态的字符串（整个值像 token 的也算，路径除外）、邮箱（含 `%40` 编码的）、表单和 URL 参数解码后再判的值、自由文本里的 `password=…`、`"token":"…"`、`x-api-key: …` 这类头行和行中间的 `password: …`（含单引号、数字值）、实体或转义引号包着的参数值、URL 编码（最多三层）后才露出的秘密、内置键名表里的敏感字段名（不可配置）。键名按非字母数字和驼峰边界切段再比（`otp_code`、`connect.sid`、`userPin`、`passphrase`、`PHPSESSID`、`private_key`、`SAMLResponse` 算，`pinned`、`spinner`、`option` 不算）；另外认：名字或键是敏感名的 name/value 对、HTML 标签里 `name` 敏感的 `value` 属性、字符串里嵌着的 JSON（最多三层，`eval` 结果里也一样）、数组和对象值、PEM 私钥块、按凭据命名的 XML 元素、multipart 体（只留字段名）、同址有 `state` 时的 OAuth `code` 参数。选择器（agent 给的目标、内核生成的稳定选择器）给 agent 的回应里原样保留，便于重放；写进 `result.json` 和 `report.html` 时同样过这些规则，命中的部分换成 `[REDACTED]`。
 - 报告目录在用户本机，默认不进任何仓库。旧报告按用例或会话名保留最近若干份。
 
 ### 5.8 存成用例
@@ -279,13 +279,13 @@ agent 面    CLI（主）      薄 MCP 壳      使用说明（一份短文档�
 
 ### 5.9 agent 面
 
-- **CLI**（暂名 `e2k`）：`start`、`open`、`step`、`close`、`run`、`save-case`、`login`、`status`、`doctor`、`rule`（查看和修改域名规则、域名组）。默认输出给 agent 读的紧凑文本，`--json` 出结构化结果。退出码区分：通过、不符、动作执行失败、等登录、等批准、要人处理、用法或内部错误。退出码只反映代码判的 `assert` 和执行情况（加上下一条的登录墙）；agent 写的语义结论（含「存在 / 不存在 / 无法判断」）在输出和 `result.json` 里，不映射成退出码。
+- **CLI**（暂名 `e2k`）：`start`、`open`、`step`、`close`、`run`、`save-case`、`login`、`status`、`doctor`、`rule`（只读：`list`、`diff`，看域名规则、域名组和待批准的差异）。默认输出给 agent 读的紧凑文本，`--json` 出结构化结果。退出码区分：通过、不符、动作执行失败、等登录、等批准、要人处理、用法或内部错误。退出码只反映代码判的 `assert` 和执行情况（加上下一条的登录墙）；agent 写的语义结论（含「存在 / 不存在 / 无法判断」）在输出和 `result.json` 里，不映射成退出码。
 - **退出码 20 已启用（内置启发式）**：`open` 和 `step` 结束时，会话主页面的顶层文档里有可见的密码类字段（`type=password`，或 `autocomplete` 含 `current-password` / `one-time-code`，不含 `new-password`；不进 iframe，穿透 open shadow DOM）就返回 20，并在 `blocked` / `next` 里提示人运行 `login`。20 优先于 10 和 11。它只是提示：会话不暂停、不关闭，也不写进 `result.json`；查不出就不报。域名组里的登录主机识别、跳转到登录主机时的暂停和 `result.json` 的 `blocked`，仍是 M2 的事。
-- CLI 里改规则的子命令只是提交一份待批准的改动，批准前不生效。
+- 没有改规则的子命令：`rule` 只有只读的 `list` 和 `diff`。规则只由人改 `rules.json`；改动就是一份待批准的改动，内核弹框、人点了才生效（批准前只有新增或改严的条目先生效）。agent 被要求改规则时，只把建议的 JSON 片段打印给人，不自己写文件。
 - **MCP 壳**：一个 stdio MCP 服务，暴露 `open`、`step`、`close`、`run`、`save-case`、`status`、`doctor` 和只读的规则查询。`login`、改规则不经 MCP，由人在终端里做。
 - **M3 的落实（MCP 壳，`src/mcp/`）**：`node bin/e2k.js mcp`，手写的 stdio JSON-RPC 2.0（不用 SDK），一行一条消息，单行上限 2 MiB（超了回 `-32600`、id 为 null，丢掉这一行继续）；只认单个对象，数组（批）回 `-32600`，解析错 `-32700`，未知方法 `-32601`；没有 id 的消息是通知、不回应，方法不以 `notifications/` 开头的（比如没带 id 的 `tools/call`）直接丢弃、不执行；支持 `initialize`（客户端给的 `protocolVersion` 在 `2024-11-05`、`2025-03-26`、`2025-06-18` 里就原样回，否则回 `2025-06-18`）、`notifications/initialized`、`ping`、`tools/list`、`tools/call`，没收到 `initialize` 之前的 `tools/*` 也照常处理。工具是 `open`、`step`、`close`、`run`、`save_case`、`status`、`doctor`、`rule_list`，参数走和 CLI 同一套校验，多余的键拒绝；**没有 `login`、改规则、批准类工具**，这些只在终端和弹框里由人做。`tools/call` 的结果是 `{ exit, result }` 或 `{ exit, error }` 的 JSON 文本；`isError` 只在退出码 1、2、22 时为真，10、11、20、21 是正常结果，靠 `exit` 字段区分。请求并发处理，一条回应写完一整行再写下一行；标准输出只写协议消息，等批准的提示写标准错误。
 - **使用说明**：一份短文档，讲三个动作、退出码、遇到阻断怎么办。不为某个 agent 写专用 hook。
-- **防绕过**：不做拦命令的 hook。依靠两点：profile 被内核进程占着，别的进程打不开同一个 user data 目录；批准不走 agent 的通道。
+- **防绕过**：不做拦命令的 hook。依靠两点：profile 被内核进程占着，别的进程打不开同一个 user data 目录；批准不走 agent 的通道。第一点有个窗口：浏览器懒启动，profile 只在它的浏览器运行期间被占着，第一次 `open` / `login` 之前、空闲实例被回收之后，别的进程可以打开那个目录（取舍是浏览器维持懒启动、在文档里写明；已知缺口写在 reference 的 Known gaps）。
 
 ### 5.10 驱动协议
 
@@ -318,6 +318,7 @@ v1 只有 Playwright 驱动。验收标准之一：内核代码里除驱动目�
 | M2a（已完成） | 域名规则（`rules.json`、`rule list`）、「只读」模式的写策略（`open --readonly`、严格 GraphQL query 放行、登录窗口里的写照规则拦）、被拦的写进报告 | 把某些域名设成只读后放心让 agent 验证；写不出去，拦了什么看得到 |
 | M2b（已完成） | 域名组和各自的 profile、批准（放行声明、改规则要人批准、`login` 弹框确认）、身份探针 | 按声明放行写；登录按组隔离；本地页面借用某个组的登录 |
 | M3（已完成） | 「不允许」模式和它的开关、`save-case` 和 `run`、MCP 壳、使用说明 | 把要紧的域名设成默认不允许，需要时经批准去核验；验证过程可重跑；非 Claude agent 可用 |
+| M4（进行中） | 无头内核（`start --headless`，只重放不需登录、不需批准的用例）、`--no-dialogs`、人选的浏览器 provider（`--browser`、`--browser-path`，试过 ego lite）、`open --record`（人批准，录视频和 trace）；审阅出来的安全和口径修补（写策略、批准状态、脱敏、报告）；文档和示例规则文件（`docs/rules.example.json`）补齐 | 本机的 fixture 或 dev server 回归可以无人值守重放；过程可录下来给人看；文档和行为一致 |
 
 M3 的代码、单元测试、内核测试和端到端验收都做完了。**还有一件事要人做**：Claude Code 和 Codex CLI 两种 agent 各自真实地通过 MCP 壳跑一遍（`open`、`step`、`close`，再加 `save_case`、`run`，弹框由人点）。这需要真实的 agent 和人在场，不在自动化里；配置写法见 `docs/reference.md` 的「MCP shell」。
 

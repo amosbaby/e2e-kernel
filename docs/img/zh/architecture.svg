@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="380" viewBox="0 0 880 380" role="img" aria-labelledby="title desc">
 <title id="title">e2k 架构</title>
-<desc id="desc">AI agent 运行 e2k CLI；CLI 经本地 socket 连到常驻内核；内核经管道驱动每个 profile 各自的有头 Chrome，通过弹框问人，并为每个会话写报告。</desc>
+<desc id="desc">AI agent 运行 e2k CLI；CLI 经本地 socket 连到常驻内核；内核经管道驱动每个 profile 各自的 Chrome，通过弹框问人，并为每个会话写报告。</desc>
 <style>
   .bg { fill: #ffffff; stroke: #d0d7de; }
   .t { fill: #1f2328; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Helvetica, Arial, sans-serif; }
@@ -43,7 +43,7 @@
 <text class="t m" x="556" y="143.8" font-size="15" text-anchor="middle">域名规则 · 只读模式</text>
 <text class="t m" x="556" y="164.8" font-size="15" text-anchor="middle">人工批准 · 身份探针</text>
 <text class="t m" x="556" y="185.8" font-size="15" text-anchor="middle">操作记录 · 脱敏</text><rect class="box" x="720" y="84" width="136" height="74" rx="8" stroke-width="1.5"/><rect class="box" x="712" y="96" width="136" height="74" rx="8" stroke-width="1.5"/>
-<text class="t" x="780" y="127.8" font-size="15" text-anchor="middle">有头 Chrome</text>
+<text class="t" x="780" y="127.8" font-size="15" text-anchor="middle">Chrome</text>
 <text class="t m" x="780" y="148.8" font-size="15" text-anchor="middle">每个 profile 一个</text><rect class="yellow" x="188" y="270" width="170" height="70" rx="8" stroke-width="1.5"/>
 <text class="t" x="273" y="299.8" font-size="15" text-anchor="middle">人</text>
 <text class="t m" x="273" y="320.8" font-size="15" text-anchor="middle">登录 · 点批准</text><rect class="green" x="700" y="262" width="156" height="86" rx="8" stroke-width="1.5"/>

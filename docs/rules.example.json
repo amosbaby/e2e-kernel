@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "rules": [
+    { "match": "*.example.com", "mode": "readonly" },
+    { "match": "billing.example.com", "mode": "deny" },
+    { "match": "staging.example.org", "mode": "default" }
+  ],
+  "loginHosts": ["sso.example.net"],
+  "groups": [
+    {
+      "name": "admin",
+      "hosts": ["admin.example.com", "api.example.com"],
+      "loginHosts": ["sso.example.org"],
+      "readPosts": [{ "method": "POST", "url": "https://api.example.com/v1/*/search" }],
+      "persistedQueries": [
+        {
+          "url": "https://api.example.com/graphql",
+          "hashes": ["0000000000000000000000000000000000000000000000000000000000000000"]
+        }
+      ],
+      "logout": [{ "url": "https://admin.example.com/logout" }],
+      "identity": { "selector": "[data-testid=tenant-name]", "expect": "Test Tenant" }
+    }
+  ]
+}

@@ -132,7 +132,7 @@ export interface SaveCaseResult { path: string; steps: number; skipped: number; 
 
 export function formatSaveCase(r: SaveCaseResult): string {
   const out = [`已导出用例 ${inline(r.path)}`, `共 ${r.steps} 步，其中 ${r.skipped} 步不能重放，写成了跳过项`];
-  if (r.containsWrites) out.push('注意：原会话放行过写请求或提过放行声明；重放时写仍受只读规则管，放行声明要重新由人批准');
+  if (r.containsWrites) out.push('注意：原会话放行过写请求或提过放行声明；重放时写仍受只读规则管，放行声明没批准过的要人批准、批准过的会被记住，不允许的域名每次都要人批准');
   return out.join('\n');
 }
 
