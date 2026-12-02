@@ -23,6 +23,12 @@ const SLUG_TEXT: Record<UsageSlug, string> = {
   'bad-cli-args': '命令行参数不对',
   'bad-out-path': '--out 路径不合格',
   'session-state': '会话 id 不对或会话还没 close',
+  declaration: '放行声明用得不对（这个地址上被拦的写不是它能放行的、open 和 step 各自的 --allow 用错了，或条数超限；放行的事请人决定）',
+  'record-option': '--record 用错了（只能用在默认模式的域名上，也不能和借用含不允许域名的组一起用）',
+  'profile-group': '--profile 写法或所属的组不对（组和槽的写法见文档；槽只能用在本组的域名上）',
+  'rules-file': 'rules.json 有错，修好之前不能 open（e2k rule list 能看错误；修的事请人做）',
+  'bad-record': '读已 close 会话的记录出错（记录目录或文件不对，e2k result 和 save-case 都读它）',
+  busy: '撞到「正忙」（同一会话还在跑上一条、profile 的浏览器被录制会话独占，或同一条录制请求正被另一个 open 占着）：等前一个结束再发',
   other: '其他用法错误',
 };
 

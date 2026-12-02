@@ -5,7 +5,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { aggregateInsights } from '../../src/insights/aggregate.ts';
 import { computeInsights, RULES, RULE_IDS } from '../../src/insights/analyze.ts';
-import { appendEvent, clearEvents, EVENT_SPECS, EVENTS_DIR, EVENTS_FILE, makeEvent, parseEvent, readEvents, sessionFields, USAGE_SLUGS, usageSlug } from '../../src/insights/events.ts';
+import { recordCommand } from '../../src/insights/command.ts';
+import { appendEvent, clearEvents, EVENT_SPECS, EVENTS_DIR, EVENTS_FILE, makeEvent, parseEvent, readEvents, sessionFields, slugFor, USAGE_SLUGS, usageSlug } from '../../src/insights/events.ts';
+import type { UsageSlug } from '../../src/insights/events.ts';
 import { insightsEnabled } from '../../src/insights/types.ts';
 import type { RunResult } from '../../src/report/result.ts';
 import { allAdvice, NOW, validSession, worstEvents } from '../support/insights-fixtures.ts';
@@ -194,6 +196,70 @@ describe('events are built from an allow-list, not collected and scrubbed', () =
       assert.notEqual(ev, null);
       for (const bad of FORBIDDEN_IN_EVENTS) assert.ok(!JSON.stringify(ev).includes(bad), bad);
     }
+  });
+});
+
+// ---- M4 新增的用法错误消息各有类别（不再全落到 other）；类别名是固定串，不含消息里的任何值 ----
+
+describe('usage slugs for the M4 messages', () => {
+  const MESSAGES: readonly [string, string, UsageSlug][] = [
+    ['declaration precheck refusal', '这个地址上本会话被拦的写全是只带哈希的 GraphQL 查询，step --allow 放行不了它们，这条声明没有可放行的写；要放行这些查询得由人把哈希加进 rules.json 的 persistedQueries', 'declaration'],
+    ['open --allow on a host that is not deny', 'open --allow 只用在不允许的域名上；只读域名请用 step --allow', 'declaration'],
+    ['too many declarations', 'allow must have at most 20 entries', 'declaration'],
+    ['declaration operation shape', 'allow[0].operation must match [A-Za-z_][A-Za-z0-9_]*', 'declaration'],
+    ['record on a non-default host', '--record 只用在默认模式的域名上', 'record-option'],
+    ['record with a borrowed deny group', '--record 不能和借用含不允许的域名的组一起用', 'record-option'],
+    ['profile shape', 'profile must be <group> or <group>/<slot>: lowercase letters, digits, "_" and "-", 1 to 32 characters each', 'profile-group'],
+    ['no such group', '没有这个组', 'profile-group'],
+    ['slot on a foreign host', '槽只能用在本组的域名上', 'profile-group'],
+    ['host belongs to another group', '这个域名属于组 shop，不能用组 other 的 profile', 'profile-group'],
+    ['rules file broken', '规则文件有错，修好之前不能 open', 'rules-file'],
+    ['result command: record is not a plain file', '记录不是普通文件', 'bad-record'],
+    ['result command: record too large', '记录太大，不能导出', 'bad-record'],
+    ['result command: record directory wrong', '这个会话的记录目录不对', 'bad-record'],
+    ['result command: session id does not match the directory', '记录里的会话 id 和目录对不上', 'bad-record'],
+    ['older messages keep their slug', 'ops[0] has an unexpected key "x"', 'unexpected-key'],
+    ['the validation collector joins several messages: the first matching category wins', 'ops[0].target must be a string；ops[1] has an unexpected key "x"', 'unexpected-key'],
+  ];
+  for (const [what, message, slug] of MESSAGES) {
+    test(`${what} maps to ${slug}`, () => {
+      assert.equal(usageSlug(message), slug);
+    });
+  }
+
+  test('busy is a category of its own whatever the message says (claimed recording approval, busy session, exclusive trace), and only usage and busy errors get one', () => {
+    for (const message of ['同一个录制批准正在被另一个 open 使用', '会话正忙', 'trace 要独占这个 profile 的浏览器，它上面还有别的会话或登录页', '内核正在关停']) assert.equal(slugFor('busy', message), 'busy', message);
+    assert.equal(slugFor('usage', 'unexpected key'), 'unexpected-key');
+    for (const code of ['not-found', 'action-failed', 'internal', 'needs-human', 'wait-login', 'wait-approval'] as const) assert.equal(slugFor(code, 'unexpected key'), null, code);
+  });
+
+  test('a busy command event carries the busy slug; the slug list is fixed words and never a value from a message', () => {
+    const t = tmpHome();
+    recordCommand(t.home, {}, { cmd: 'open', exit: 2, code: 'busy', durMs: 4, session: null, usageMessage: `同一个录制批准正在被另一个 open 使用 ${TOKENISH}` }, NOW);
+    const [ev] = readEvents(t.home, NOW);
+    assert.equal(ev?.usage_slug, 'busy');
+    assert.ok(!JSON.stringify(ev).includes(TOKENISH));
+    for (const slug of USAGE_SLUGS) assert.match(slug, /^[a-z]+(-[a-z]+)*$/);
+  });
+});
+
+// ---- 文档跟着代码：源码注释和建议里指向的锚点、类别名都要在 reference.md 里 ----
+
+describe('docs/reference.md and the insights code agree', () => {
+  const ref = readFileSync(join(REPO, 'docs', 'reference.md'), 'utf8');
+  const headings = ref.split('\n').filter((l) => /^#{2,3} /.test(l)).map((l) => l.replace(/^#+ /, ''));
+
+  test('the "Usage insights" section exists, is in the contents line, and every reference.md anchor a suggestion names is a real heading', () => {
+    assert.ok(headings.includes('Usage insights'));
+    assert.match(ref, /\[Usage insights\]\(#usage-insights\)/);
+    const anchors = RULES.map((r) => r.doc).filter((d) => d.startsWith('docs/reference.md#')).map((d) => d.slice('docs/reference.md#'.length));
+    assert.ok(anchors.length >= 3, 'the check is not vacuous');
+    for (const a of anchors) assert.ok(headings.includes(a), a);
+  });
+
+  test('every usage slug is listed in the section', () => {
+    const section = ref.slice(ref.indexOf('## Usage insights'), ref.indexOf('## Safety'));
+    for (const slug of USAGE_SLUGS) assert.ok(section.includes(`\`${slug}\``), slug);
   });
 });
 

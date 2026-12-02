@@ -2,6 +2,7 @@ import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readF
 import { join } from 'node:path';
 import type { RunResult } from '../report/result.ts';
 import { ERROR_CODES } from '../shared/errors.ts';
+import type { ErrorCode } from '../shared/errors.ts';
 import { ensurePrivateDir, resolveInside } from '../shared/paths.ts';
 import type { Home } from '../shared/paths.ts';
 import { factsOf, RULE_IDS } from './analyze.ts';
@@ -22,12 +23,22 @@ const MAX_READ_BYTES = 2 * MAX_EVENTS_BYTES + 4096;
 export const CMDS = ['open', 'step', 'close', 'login', 'run', 'save-case', 'status', 'doctor', 'rule', 'start', 'mcp', 'insights', 'help', 'other'] as const;
 export const EXITS = [0, 1, 2, 10, 11, 20, 21, 22] as const;
 export const CLOSED_BY = ['agent', 'idle-timeout', 'kernel-shutdown', 'browser-gone', 'page-gone'] as const;
-// 用法错误的类别：由校验消息按固定正则映射而来（usageSlug），原消息和键名一律丢弃。
-export const USAGE_SLUGS = ['unexpected-key', 'out-of-range', 'ops-size', 'bad-format', 'bad-json', 'unknown-command', 'bad-cli-args', 'bad-out-path', 'session-state', 'other'] as const;
+// 用法错误的类别：由校验消息按固定正则映射而来（usageSlug），原消息和键名一律丢弃。busy 不看消息，只看错误码（slugFor）。
+// 类别名是固定的词，不含消息里的任何值；kernel.log 的行和事件文件都用它。
+export const USAGE_SLUGS = [
+  'unexpected-key', 'out-of-range', 'ops-size', 'bad-format', 'bad-json', 'unknown-command', 'bad-cli-args', 'bad-out-path', 'session-state',
+  'declaration', 'record-option', 'profile-group', 'rules-file', 'bad-record', 'busy', 'other',
+] as const;
 export type UsageSlug = (typeof USAGE_SLUGS)[number];
 
 const USAGE_PATTERNS: readonly [RegExp, UsageSlug][] = [
   [/unexpected key/, 'unexpected-key'],
+  // M4 的消息：放行声明（预检拒绝、open --allow 用错、条数、operation 写法）、--record 用错、profile 和组、规则文件有错、result 读记录出错。
+  [/没有可放行的写|--allow 只用在|allow must have|\.operation must match/, 'declaration'],
+  [/--record 只用在|--record 不能和/, 'record-option'],
+  [/profile must be|没有这个组|槽只能用在|这个域名属于组/, 'profile-group'],
+  [/规则文件有错/, 'rules-file'],
+  [/记录不是普通文件|记录太大|记录目录不对|记录里的会话 id|这份记录不能导出/, 'bad-record'],
   [/ops must be an array of|at most \d+ (items|bytes)|最多 \d+ 字节|array of at most/, 'ops-size'],
   [/must be between|characters long|must be smaller|must be at least|at least 500/, 'out-of-range'],
   [/invalid format|must be an? |must be true or false|must be one of|plain object|exactly one of|not allowed when|only allowed when|cannot be used together|finite number|is required when/, 'bad-format'],
@@ -41,6 +52,12 @@ const USAGE_PATTERNS: readonly [RegExp, UsageSlug][] = [
 export function usageSlug(message: string): UsageSlug {
   for (const [re, slug] of USAGE_PATTERNS) if (re.test(message)) return slug;
   return 'other';
+}
+
+// 一次失败的类别：用法错误（usage）按消息映射；busy 的消息各不相同（会话正忙、trace 独占、录制批准被占用……），一律归 busy；别的错误码没有类别。
+export function slugFor(code: ErrorCode, message: string): UsageSlug | null {
+  if (code === 'busy') return 'busy';
+  return code === 'usage' ? usageSlug(message) : null;
 }
 
 type FieldSpec =

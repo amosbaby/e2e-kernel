@@ -6,7 +6,7 @@ import type { Home } from '../shared/paths.ts';
 import { SESSION_ID } from '../shared/protocol.ts';
 import { aggregateInsights } from './aggregate.ts';
 import { computeInsights } from './analyze.ts';
-import { appendEvent, clearEvents, makeEvent, readEvents, usageSlug } from './events.ts';
+import { appendEvent, clearEvents, makeEvent, readEvents, slugFor } from './events.ts';
 import type { Audience, Insight } from './types.ts';
 import { insightsEnabled } from './types.ts';
 
@@ -62,7 +62,8 @@ export function recordCommand(home: Home, env: NodeJS.ProcessEnv, info: CmdInfo,
     const fields: Record<string, unknown> = { cmd: info.cmd, exit: info.exit, dur_ms: Math.max(0, Math.round(info.durMs)) };
     if (info.code !== null) fields.code = info.code;
     if (info.session !== null && SESSION_ID.test(info.session)) fields.session = info.session;
-    if (info.code === 'usage' && info.usageMessage !== null) fields.usage_slug = usageSlug(info.usageMessage);
+    const slug = info.code !== null && info.usageMessage !== null ? slugFor(info.code, info.usageMessage) : null;
+    if (slug !== null) fields.usage_slug = slug;
     appendEvent(home, makeEvent('cmd', fields, now));
   } catch {
     // 吞掉：事件只是展示用的

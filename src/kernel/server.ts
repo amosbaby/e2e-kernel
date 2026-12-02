@@ -6,9 +6,10 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { NAVIGATION_TIMEOUT_MS } from '../driver/types.ts';
 import type { BrowserInfo, Capabilities, Driver, Instance } from '../driver/types.ts';
 import { E2kError } from '../shared/errors.ts';
+import type { ErrorCode } from '../shared/errors.ts';
 import { assertSocketPathFits, ensurePrivateDir, resolveInside } from '../shared/paths.ts';
 import type { Home } from '../shared/paths.ts';
-import { KERNEL_SKIP_KEYS, MAX_LINE_BYTES, PROTOCOL_FEATURES, PROTOCOL_VERSION, parseRequest, validateParams } from '../shared/protocol.ts';
+import { KERNEL_SKIP_KEYS, MAX_LINE_BYTES, PROTOCOL_FEATURES, PROTOCOL_VERSION, SESSION_ID, exitCodeFor, openExitCode, parseRequest, validateParams } from '../shared/protocol.ts';
 import type { Request, Response, SessionInfo } from '../shared/protocol.ts';
 import { redactDeep, redactText, safely } from '../shared/redact.ts';
 import { kernelVersion, readBuildInfo, repoRootDir } from '../shared/version.ts';
@@ -20,6 +21,7 @@ import type { FocusKeeper } from './focus.ts';
 import type { RulesState } from './mode.ts';
 import { ApprovalStore, absentApprovalsProblem } from './approval-store.ts';
 import { createRulesResolver } from './rules.ts';
+import { slugFor } from '../insights/events.ts';
 import { insightsEnabled } from '../insights/types.ts';
 import { listProfiles } from './profiles.ts';
 import type { ProfileInfo } from './profiles.ts';
@@ -366,7 +368,7 @@ function serve(o: KernelOptions, server: Server, log: KernelLog, pidFile: string
   };
 
   // 回应整个过一遍脱敏；脱敏或序列化出错就回固定的内部错误，绝不退回去输出原文。
-  const encode = (resp: Response): { line: string; code: string } => {
+  const encode = (resp: Response): { line: string; code: ErrorCode | 'ok' } => {
     try {
       return { line: JSON.stringify(redactDeep(resp, { skipKeys: KERNEL_SKIP_KEYS })), code: resp.ok ? 'ok' : resp.error.code };
     } catch {
@@ -376,24 +378,47 @@ function serve(o: KernelOptions, server: Server, log: KernelLog, pidFile: string
     }
   };
 
-  // 请求解析不出来时 id 写 "-"。日志一行：时间 方法 请求 id 结果码 耗时；不记参数和回应内容。
+  // 日志行的会话 id：step、close 取请求里的，open 取回应里的；只认固定格式 s-xxxxxx，别的一律不记。
+  const sessionField = (method: string, params: unknown, result: unknown): string | null => {
+    const holder = method === 'open' ? result : method === 'step' || method === 'close' ? params : null;
+    const id = typeof holder === 'object' && holder !== null ? (holder as { session?: unknown }).session : undefined;
+    return typeof id === 'string' && SESSION_ID.test(id) ? id : null;
+  };
+
+  // 日志行的退出码：失败的按错误码，成功的按 CLI 看到同一份回应时会退出的码（step 和 close 的 exit 在回应里，open 看登录墙和身份）。
+  const exitField = (method: string, code: ErrorCode | 'ok', result: unknown): number => {
+    if (code !== 'ok') return exitCodeFor(code);
+    const exit = typeof result === 'object' && result !== null ? (result as { exit?: unknown }).exit : undefined;
+    if ((method === 'step' || method === 'close') && typeof exit === 'number' && Number.isInteger(exit) && exit >= 0 && exit <= 255) return exit;
+    return method === 'open' ? openExitCode((result ?? {}) as object) : 0;
+  };
+
+  // 请求解析不出来时 id 写 "-"。日志一行：时间 方法 请求 id 结果码 耗时 [session=会话] exit=退出码 [usage=类别]；
+  // 不记参数和回应内容：会话 id 只认固定格式，类别是固定的词（insights 的 slugFor，从消息映射而来，原消息不进日志）。
   const answer = async (line: string): Promise<string> => {
     const started = Date.now();
     let id = '-';
     let method = '-';
     let approvalId: string | undefined;
+    let session: string | null = null;
+    let slug: string | null = null;
+    let result: unknown;
     let resp: Response;
     try {
       const req = parseRequest(line);
       id = req.id;
       method = req.method;
-      resp = { v: PROTOCOL_VERSION, id, ok: true, result: await dispatch(req) };
+      session = sessionField(method, req.params, null);
+      result = await dispatch(req);
+      session ??= sessionField(method, null, result);
+      resp = { v: PROTOCOL_VERSION, id, ok: true, result };
     } catch (e) {
       if (e instanceof E2kError && e.code === 'wait-approval') approvalId = e.approvalId;
+      if (e instanceof E2kError) slug = slugFor(e.code, e.message);
       resp = { v: PROTOCOL_VERSION, id, ok: false, error: wireError(e, method, id) };
     }
     const out = encode(resp);
-    const entry = `${method} ${id} ${out.code} ${Date.now() - started}ms`;
+    const entry = `${method} ${id} ${out.code} ${Date.now() - started}ms${session === null ? '' : ` session=${session}`} exit=${exitField(method, out.code, result)}${slug === null ? '' : ` usage=${slug}`}`;
     // 等批的重试按待批 id 折叠成少数几行；别的回应照旧一条一行。
     const toLog = out.code === 'wait-approval' && approvalId !== undefined ? waitLog.line(approvalId, entry) : entry;
     if (toLog !== null) log.write(toLog);

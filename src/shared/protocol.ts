@@ -31,6 +31,12 @@ export function exitCodeFor(code: ErrorCode): number {
   return EXIT_BY_CODE[code];
 }
 
+// open 成功时 CLI 的退出码：身份不符优先（会话开着，但账号不对，要人处理 22）；有密码框的页面也会先计数、再探身份，所以 blocked:'login' 和 identity:'mismatch' 可能同时出现，这时 22 优先。
+export function openExitCode(r: { identity?: unknown; blocked?: unknown }): number {
+  if (r.identity === 'mismatch') return ExitCode.NEEDS_HUMAN;
+  return r.blocked === 'login' ? ExitCode.WAIT_LOGIN : ExitCode.OK;
+}
+
 // 脱敏时值是字符串就原样保留的键（传给 redactDeep 的 skipKeys）。这些键下的值都是内核自己产生的标识和路径，
 // 或调用方给定的标识；来自页面的字符串不得放在这些键下面。
 // target、given、selector 的值是 agent 写的或内核生成的选择器，里面可能带页面上的文字

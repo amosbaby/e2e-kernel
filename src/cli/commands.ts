@@ -12,7 +12,7 @@ import { call } from '../shared/client.ts';
 import { E2kError } from '../shared/errors.ts';
 import type { ErrorCode } from '../shared/errors.ts';
 import type { Home } from '../shared/paths.ts';
-import { ExitCode, MAX_OPS_BYTES, exitCodeFor, validateParams } from '../shared/protocol.ts';
+import { ExitCode, MAX_OPS_BYTES, exitCodeFor, openExitCode, validateParams } from '../shared/protocol.ts';
 import type { CloseResult, Method, OpenResult, StepResult } from '../shared/protocol.ts';
 import { redactText, safely } from '../shared/redact.ts';
 import { runDoctor } from './doctor.ts';
@@ -180,9 +180,7 @@ export async function openSession(send: Send, raw: unknown): Promise<CommandOutc
   try {
     const params = validateParams('open', raw);
     const result = await send('open', params) as OpenResult;
-    // 身份不符优先：会话开着，但账号不对，要人处理（22）；有密码框的页面也会先计数、再探身份，所以 blocked:'login' 和 identity:'mismatch' 可能同时出现，这时 22 优先。
-    if (result.identity === 'mismatch') return { exit: ExitCode.NEEDS_HUMAN, result };
-    return { exit: result.blocked === 'login' ? ExitCode.WAIT_LOGIN : ExitCode.OK, result };
+    return { exit: openExitCode(result), result };
   } catch (e) {
     return toOutcome(e);
   }

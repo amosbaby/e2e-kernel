@@ -271,6 +271,8 @@ test('over the socket: status lists the waiting dialog (kind, title, ageSec, exp
   assert.ok(!/ x\d+$/.test(lines[0]!), 'the first line has no count');
   assert.match(lines[1]!, / x30$/);
   assert.match(lines[2]!, / x30$/);
+  assert.match(lines[0]!, / exit=21$/);   // 日志字段只是加在行里，折叠照旧
+  assert.match(lines[1]!, / exit=21 x30$/);
   const [p] = await pendingOf();
   assert.deepEqual([p!.kind, p!.state, p!.title, p!.ageSec, p!.expiresInSec === null ? null : 120 - p!.expiresInSec], ['rules', 'showing', 'e2k：域名规则改了', 61, 61]);
   assert.match(p!.id, /^a-[0-9a-f]{6}$/);
@@ -443,8 +445,44 @@ test('open, step, close round trip writes the report', async () => {
   const close = await call(home, 'close', { session, verdict: { value: 'pass' } });
   assert.ok(step.ok && close.ok); assert.ok(existsSync((close.result as CloseResult).reportPath));
   const log = readFileSync(home.logFile, 'utf8');
-  for (const method of ['open', 'step', 'close']) assert.match(log, new RegExp(`^\\S+ ${method} [0-9a-f-]{36} ok \\d+ms$`, 'm'));
+  for (const method of ['open', 'step', 'close']) assert.match(log, new RegExp(`^\\S+ ${method} [0-9a-f-]{36} ok \\d+ms session=${session} exit=0$`, 'm'));
   assert.ok(!log.includes('localhost:5173'));                            // 不记参数和响应内容
+});
+
+// ---- 日志字段：会话 id、退出码、用法错误的类别 slug；不记任何地址、参数值 ----
+
+const logLines = (h: Home, method: string): string[] => readFileSync(h.logFile, 'utf8').split('\n').filter((l) => new RegExp(` ${method} \\S+ `).test(l));
+
+test('the log line of a step carries the session id and the exit code the CLI will exit with (11 for a failed action, not just ok)', async () => {
+  const open = await call(home, 'open', { url: 'http://localhost:5173/' });
+  assert.ok(open.ok); const session = (open.result as OpenResult).session;
+  const step = await call(home, 'step', { session, ops: [{ op: 'click', target: '#gone' }] });
+  assert.ok(step.ok); assert.equal((step.result as StepResult).exit, 11);
+  const [line] = logLines(home, 'step');
+  assert.match(line!, new RegExp(` step [0-9a-f-]{36} ok \\d+ms session=${session} exit=11$`));
+  assert.match(logLines(home, 'open')[0]!, new RegExp(` open [0-9a-f-]{36} ok \\d+ms session=${session} exit=0$`), 'open: the id comes from the result');
+  const wall = await call(home, 'open', { url: 'http://localhost:5173/wall' });
+  assert.ok(wall.ok && (wall.result as OpenResult).blocked === 'login');
+  assert.match(logLines(home, 'open')[1]!, / exit=20$/, 'a login wall exits 20, as the CLI does');
+});
+
+test('a usage error logs the exit code and a fixed category slug, and the line holds no address, host, query or parameter value', async () => {
+  const marker = 'zzmarker7';
+  const open = await call(home, 'open', { url: 'http://localhost:5173/' });
+  assert.ok(open.ok); const session = (open.result as OpenResult).session;
+  const badStep = await call(home, 'step', { session, ops: [{ op: 'goto', url: `http://example.com/${marker}?q=${marker}` }], [marker]: marker });
+  assert.ok(!badStep.ok && badStep.error.code === 'usage');
+  const badOpen = await call(home, 'open', { url: `http://example.com/${marker}?q=${marker}`, name: marker.toUpperCase() });
+  assert.ok(!badOpen.ok && badOpen.error.code === 'usage');
+  const log = readFileSync(home.logFile, 'utf8');
+  assert.match(logLines(home, 'step')[0]!, new RegExp(` step [0-9a-f-]{36} usage \\d+ms session=${session} exit=2 usage=unexpected-key$`));
+  assert.match(logLines(home, 'open')[1]!, / open [0-9a-f-]{36} usage \d+ms exit=2 usage=[a-z-]+$/, 'no session on an open that failed');
+  for (const bad of [marker, marker.toUpperCase(), 'example.com', 'localhost', '?q=', 'http']) assert.ok(!log.includes(bad), bad);
+});
+
+test('a request that is not even JSON is logged with its exit code and category too', async () => {
+  await raw('not json\n');
+  assert.match(logLines(home, '-')[0]!, / - - usage \d+ms exit=2 usage=[a-z-]+$/);
 });
 
 test('a login wall comes back as blocked + next, and neither key is sensitive', async () => {
