@@ -98,12 +98,16 @@ export function blockFrozen(req: RequestInfo, group: string | null, denied = fal
   return { decision, reason: 'other-group', allowedBy: null };
 }
 
+// 去掉查询串和片段的原始地址（不规范化、不脱敏）。
+export function bareUrl(url: string): string {
+  const cut = [url.indexOf('#'), url.indexOf('?')].filter((i) => i >= 0);
+  return cut.length === 0 ? url : url.slice(0, Math.min(...cut));
+}
+
 // 登出名单的匹配：拦截名单窄了是漏拦（失败开放），所以和放行名单（精确匹配）不同，按路径匹配：先去掉请求 URL 的 fragment 和查询串，
 // 路径结尾的单个 `/` 视为等同（名单写 /logout 命中 /logout/，写 /logout/ 命中 /logout）。主机、协议、端口、方法仍要一致。
 function logoutHit(list: readonly Endpoint[], req: RequestInfo): boolean {
-  const url = req.url;
-  const cut = [url.indexOf('#'), url.indexOf('?')].filter((i) => i >= 0);
-  const bare = cut.length === 0 ? url : url.slice(0, Math.min(...cut));
+  const bare = bareUrl(req.url);
   const variants = [bare, bare.endsWith('/') ? bare.slice(0, -1) : `${bare}/`];
   return list.some((e) => variants.some((u) => matchEndpoint(e, req.method, u)));
 }
@@ -138,8 +142,7 @@ function declaredHit(req: RequestInfo, declared: readonly Declaration[], mutatio
 function persistedGetAllowed(req: RequestInfo, ctx: PolicyCtx): boolean {
   const hash = persistedGetHash(req.url);
   if (hash === null) return false;
-  const cut = [req.url.indexOf('#'), req.url.indexOf('?')].filter((i) => i >= 0);
-  const bare = cut.length === 0 ? req.url : req.url.slice(0, Math.min(...cut));
+  const bare = bareUrl(req.url);
   return ctx.persisted.some((p) => matchEndpoint({ ...p.endpoint, method: '*' }, req.method, bare) && p.hashes.includes(hash));
 }
 

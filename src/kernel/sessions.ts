@@ -26,7 +26,7 @@ import type { ProfileRef } from './profiles.ts';
 import { Recorder, isWrite, toWriteRecord } from './recorder.ts';
 import type { WriteRecord } from './recorder.ts';
 import { DEFAULT_GROUP_NAME, matchEndpoint, normalizeHost, parseEndpoint } from './rules.ts';
-import { blockDenied, blockFrozen, blockOtherGroup, deniedNavMessage, otherGroupMessage } from './write-policy.ts';
+import { bareUrl, blockDenied, blockFrozen, blockOtherGroup, deniedNavMessage, otherGroupMessage } from './write-policy.ts';
 import type { PolicyCtx, PolicyVerdict, WritePolicy } from './write-policy.ts';
 
 // 会话管理（设计 5.2、5.5、5.6）：实例的懒启动和复用、会话的开、执行、收尾、闲置超时、关停。
@@ -186,6 +186,9 @@ function blockedWritesNotice(writes: readonly WriteRecord[]): string | null {
   const line = `被拦的写：${top.map((p) => `${safely(() => redactText(p.host))} ${p.reason} ×${p.count}`).join('；')}`;
   return [...pairs.values()].some((p) => p.reason === 'persisted-query') ? `${line}。${PERSISTED_BLOCKED_NOTE}` : line;
 }
+
+// 预检拒绝的话：不带 operation 的声明在这个地址上没有可放行的写；不劝人改用默认模式（它也许对别的声明有用，这里只说这条没用）。
+const USELESS_DECLARATION_MESSAGE = '这个地址上本会话被拦的写全是只带哈希的 GraphQL 查询，step --allow 放行不了它们，这条声明没有可放行的写；要放行这些查询得由人把哈希加进 rules.json 的 persistedQueries';
 
 // 放行声明的一道闸：error 为 null 才算过；commit 在所有闸都过了之后才做（记批准记录或记进会话）；remembered 是本来就记住了的条目。
 interface DeclGate { readonly error: E2kError | null; readonly commit: () => void; readonly remembered: Declaration[] }
@@ -866,8 +869,7 @@ export class SessionManager {
     const pageDenied = this.deps.modes.resolve(host) === 'denied';
     const denyDecls = decls.filter((d) => pageDenied || this.targetsDenied(d));
     const plainDecls = decls.filter((d) => !denyDecls.includes(d));
-    // R25：本会话里这个地址上被拦的写全是只带哈希的持久化查询，声明帮不上忙：在弹框前拒绝。只管本来要弹框的条目（已批准、已生效的不动它：预检只能让请求更早失败）。
-    this.refuseUselessDeclarations(s, [...denyDecls.filter((d) => !this.denyCovered(s, host, d)), ...plainDecls.filter((d) => !this.deps.store.writesFor(`${s.group}/${host}`).some((h) => sameDeclaration(h, d)))]);
+    this.refuseUselessDeclarations(s, this.declarationsToAsk(s, host, plainDecls, denyDecls));
     // 已经注定过不了的（被拒过）先抛，不为它再给人弹另一个框：普通条目的被拒记录不用问就知道，deny 条目问出来是被拒、冷却或弹不出（不是还在等）的也一样。
     const plain = this.preparePlainDeclarations(s, plainDecls, host);
     if (plain.refused !== null) throw plain.refused;
@@ -901,7 +903,7 @@ export class SessionManager {
     if (pending.length === 0) return { refused: null, ask: () => ({ ...none, remembered }) };
     const denyKey = sha256(JSON.stringify([s.group, host, pending.map(declarationKey)]));
     const refused = new E2kError('usage', '人拒绝了这些放行声明', '内核重启前同一组声明不会再问；要放行请换成别的声明');
-    const key = `writes:${sha256(JSON.stringify([s.name, s.group, host, pending.map(declarationKey)]))}`;
+    const key = this.plainWritesKey(s, host, pending);
     const earlier = this.askedWrites.get(denyKey);
     if (earlier !== undefined && [...earlier].some((k) => approvals.stateOf(k) === 'denied')) { this.deniedWrites.add(denyKey); this.askedWrites.delete(denyKey); }
     if (this.deniedWrites.has(denyKey)) return { refused, ask: () => ({ ...none, error: refused }) };
@@ -953,7 +955,7 @@ export class SessionManager {
     if (top === null) return { ...none, error: new E2kError('usage', '页面所在的主机名不合法，不能放行写请求', '先让页面回到正常的地址') };
     const pending = decls.filter((d) => !this.denyCovered(s, top, d));
     if (pending.length === 0) return none;
-    const key = `deny-writes:${sha256(JSON.stringify([s.id, s.name, top, pending.map(declarationKey)]))}`;
+    const key = this.denyWritesKey(s, top, pending);
     s.denyWriteKeys.add(key);
     const asked = approvals.ask(key, 'deny-writes', this.writesRequest(s, top, pending, true), ['放行'], { ttlMs: DENY_TTL_MS });
     switch (asked.status) {
@@ -975,6 +977,29 @@ export class SessionManager {
     }
   }
 
+  // 待批表里「放行写请求」两个框的键：答复绑定框里显示的全部内容（见 gateDeclarations 的说明）。
+  private plainWritesKey(s: Session, host: string, pending: readonly Declaration[]): string {
+    return `writes:${sha256(JSON.stringify([s.name, s.group, host, pending.map(declarationKey)]))}`;
+  }
+
+  private denyWritesKey(s: Session, top: string, pending: readonly Declaration[]): string {
+    return `deny-writes:${sha256(JSON.stringify([s.id, s.name, top, pending.map(declarationKey)]))}`;
+  }
+
+  // 这次调用里本来要为它们弹一个新框的声明（R25 预检只看这些）：已经记住、已在会话里生效的不算；
+  // 框已经弹过的（待批表里这个键有状态：等着、人已点了放行还没重试、被拒）也不算——那是人的答复，预检不能把它变成 usage。
+  private declarationsToAsk(s: Session, host: string, plainDecls: readonly Declaration[], denyDecls: readonly Declaration[]): Declaration[] {
+    const { store, approvals } = this.deps;
+    const have = store.writesFor(`${s.group}/${host}`);
+    const plain = plainDecls.filter((d) => !have.some((h) => sameDeclaration(h, d)));
+    const top = this.normalizedOrNull(host);
+    const deny = top === null ? [] : denyDecls.filter((d) => !this.denyCovered(s, host, d));
+    return [
+      ...(plain.length > 0 && approvals.stateOf(this.plainWritesKey(s, host, plain)) === undefined ? plain : []),
+      ...(top !== null && deny.length > 0 && approvals.stateOf(this.denyWritesKey(s, top, deny)) === undefined ? deny : []),
+    ];
+  }
+
   // deny 条目已经在会话里了（不用再问）：open 时人批准的可写清单（页面在授权的主机上），或之前在同一个页面主机上批准过的。
   private denyCovered(s: Session, pageHost: string, d: Declaration): boolean {
     const top = this.normalizedOrNull(pageHost);
@@ -983,17 +1008,20 @@ export class SessionManager {
       || s.denyAllow.some((e) => this.normalizedOrNull(e.host) === top && sameDeclaration(e.decl, d));
   }
 
-  // R25：这条声明命中的被拦地址里有至少一个、且全是 persisted-query，就是无效声明（declaredHit 对只带哈希的查询一律不放）。没命中任何地址（还没被拦过）不拒。
+  // R25：只管不带 operation、地址里没有通配的声明：它命中的被拦地址里有至少一个、且全是 persisted-query，就没有可放行的写（declaredHit 对只带哈希的查询一律不放）。
+  // 带 operation 的声明（它也许是给还没发出的 mutation 用的）、带通配的声明（还能盖到别的地址）一律不拒，照常弹框。没命中任何地址（还没被拦过）也不拒。
   private refuseUselessDeclarations(s: Session, decls: readonly Declaration[]): void {
     for (const d of decls) {
+      if (d.operation !== null) continue;
       let e;
       try {
         e = parseEndpoint({ method: d.method, url: d.url }, 'declaration', { methods: DECLARABLE_METHODS });
       } catch {
         continue;   // 规范化过的不会到这里；读不懂就交给后面的流程
       }
+      if (e.path.includes('*')) continue;
       const hits = [...s.blockedAddrs.values()].filter((b) => b.count >= 1 && matchEndpoint(e, b.method, b.url));
-      if (hits.length > 0 && hits.every((b) => b.allPersisted)) throw new E2kError('usage', PERSISTED_BLOCKED_NOTE);
+      if (hits.length > 0 && hits.every((b) => b.allPersisted)) throw new E2kError('usage', USELESS_DECLARATION_MESSAGE);
     }
   }
 
@@ -2253,8 +2281,7 @@ export class SessionManager {
   // R25：被拦的写进会话的地址表（方法 + 去掉查询串和片段的原始地址）。表满了不再加新键，已有的键照常更新。
   private noteBlockedAddr(s: Session, req: RequestInfo, verdict: PolicyVerdict): void {
     if (verdict.decision.action === 'continue' || !isWrite(req.method)) return;
-    const cut = [req.url.indexOf('#'), req.url.indexOf('?')].filter((i) => i >= 0);
-    const bare = cut.length === 0 ? req.url : req.url.slice(0, Math.min(...cut));
+    const bare = bareUrl(req.url);
     const method = req.method.toUpperCase();
     const key = `${method} ${bare}`;
     const have = s.blockedAddrs.get(key);

@@ -5485,6 +5485,7 @@ test('refusedSteps: a step still waiting for the declaration box (21) is not cou
 // ---- 被拦写的提示和无效声明预检（M4 任务 15：A2a、A2b） ----
 
 const PERSISTED_NOTE = '只带哈希的 GraphQL 查询：step --allow 对它无效；要放行得由人把哈希加进 rules.json 的 persistedQueries，或改用默认模式开新会话';
+const USELESS_RE = /放行不了它们，这条声明没有可放行的写/;
 const hashOnlyBody = (): string => JSON.stringify({ operationName: 'Q', extensions: { persistedQuery: { version: 1, sha256Hash: 'e'.repeat(64) } } });
 const blockedNoticeOf = (notices: readonly string[]): string | undefined => notices.find((n) => n.startsWith('被拦的写：'));
 // 一个 step 执行期间，只读页面发出一批写（提示只算这一批里拦下的）
@@ -5527,14 +5528,14 @@ test('blocked-write notice: no persisted-query among the reasons → no extra se
   assert.equal(blockedNoticeOf(n), `被拦的写：a1.example.com method ×5；a2.example.com method ×4；a3.example.com method ×3。${PERSISTED_NOTE}`);
 });
 
-test('--allow whose address only ever had persisted-query writes blocked in this session is refused with usage before any dialog (query string ignored, wildcard matches)', async () => {
+test('--allow whose address only ever had persisted-query writes blocked in this session is refused with usage before any dialog (query string of the blocked write ignored)', async () => {
   const dialog = fakeDialog(allowing);
   const c = setupDecl(dialog);
   const { session, pageId } = await openAt(c, 'pq');
   await blockWrites(c, pageId, [[`${D_URL}?op=q`, hashOnlyBody(), 1], [D_URL, hashOnlyBody(), 2]]);
   const snaps = methodCount(c.fake, 'snapshot');
-  for (const allow of [[D_A], [{ method: 'POST', url: 'http://example.com/api/*' }], [D_A, D_B]]) {
-    await assert.rejects(c.sm.step({ session, ops: SNAP, allow }), usageWith(new RegExp(PERSISTED_NOTE)));
+  for (const allow of [[D_A], [D_A, D_B]]) {
+    await assert.rejects(c.sm.step({ session, ops: SNAP, allow }), usageWith(USELESS_RE));
   }
   await settleDialog();
   assert.equal(dialog.requests.length, 0, 'no dialog was shown');
@@ -5545,6 +5546,58 @@ test('--allow whose address only ever had persisted-query writes blocked in this
   await blockWrites(c, two.pageId, [[D_URL, hashOnlyBody(), 1]]);
   await assert.rejects(c.sm.step({ session: two.session, ops: SNAP, allow: [{ method: 'PUT', url: D_URL }] }), isCode('wait-approval'));
   assert.equal(dialog.requests.length, 1);
+});
+
+test('--allow precheck does not refuse what could help: a declaration with an operation, or with a wildcard, still gets its dialog (the message does not point away from them either)', async () => {
+  const dialog = fakeDialog(allowing);
+  const c = setupDecl(dialog);
+  const { session, pageId } = await openAt(c, 'help');
+  const GQL = 'http://example.com/graphql';
+  await blockWrites(c, pageId, [[GQL, hashOnlyBody(), 1], [D_URL, hashOnlyBody(), 1]]);
+  // 只带哈希的查询之后才发出 mutation 的声明：批准后能放行 Save
+  await assert.rejects(c.sm.step({ session, ops: SNAP, allow: [{ method: 'POST', url: GQL, operation: 'Save' }] }), isCode('wait-approval'));
+  await settleDialog();
+  assert.equal(dialog.requests.length, 1);
+  await c.sm.step({ session, ops: SNAP, allow: [{ method: 'POST', url: GQL, operation: 'Save' }] });
+  assert.deepEqual(await dPost(c, pageId, GQL, gqlMutation('Save')), NO_REDIRECT);
+  // 通配的声明还能盖到别的地址
+  await assert.rejects(c.sm.step({ session, ops: SNAP, allow: [{ method: 'POST', url: 'http://example.com/api/*' }] }), isCode('wait-approval'));
+  await settleDialog();
+  assert.equal(dialog.requests.length, 2);
+  // 对照：不带 operation、无通配、只有只带哈希的拦写：照旧预检拒绝
+  await assert.rejects(c.sm.step({ session, ops: SNAP, allow: [D_A] }), (e: unknown) => usageWith(USELESS_RE)(e) && !/默认模式/.test((e as Error).message));
+  assert.equal(dialog.requests.length, 2);
+});
+
+test('--allow precheck: a dialog answer the person already gave is not turned into usage by blocks that arrive before the retry', async () => {
+  const dialog = fakeDialog(allowing);
+  const c = setupDecl(dialog);
+  const { session, pageId } = await openAt(c, 'answered');
+  await assert.rejects(c.sm.step({ session, ops: SNAP, allow: [D_A] }), isCode('wait-approval'));
+  await settleDialog();
+  assert.equal(dialog.requests.length, 1);
+  await blockWrites(c, pageId, [[D_URL, hashOnlyBody(), 1]]);   // 点了放行之后、重试之前，页面又被拦了一条只带哈希的查询
+  assert.equal((await c.sm.step({ session, ops: SNAP, allow: [D_A] })).exit, 0);
+  assert.equal(dialog.requests.length, 1);
+  assert.deepEqual(await dPost(c, pageId, D_URL), NO_REDIRECT);
+});
+
+test('--allow precheck (deny branch): a deny-host declaration whose address only had hash-only blocks is refused before the deny box; one whose box was already answered goes through', async () => {
+  const { sm, fake, dialog } = setupDeny(everyBox());
+  const r = await openDenied(sm, fake, { url: DENY_URL });
+  const post = (): Promise<{ action: string }> => fake.emitRequest({ id: `d${++navSeq}`, pageId: r.pageId, method: 'POST', url: ALLOW_SAVE.url, topUrl: DENY_URL, body: hashOnlyBody(), contentType: 'application/json' });
+  assert.equal(status(await post()), 403);
+  const boxes = (): number => dialog.requests.filter((q) => q.title.startsWith(WRITES_TITLE)).length;
+  await assert.rejects(sm.step({ session: r.session, ops: SNAP, allow: [ALLOW_SAVE] }), usageWith(USELESS_RE));
+  assert.equal(boxes(), 0, 'no deny box');
+  // 带 operation 的声明照常弹框；人点了放行之后又被拦一条，重试照样通过
+  const withOp = { method: 'POST', url: ALLOW_SAVE.url, operation: 'Save' };
+  await assert.rejects(sm.step({ session: r.session, ops: SNAP, allow: [withOp] }), isCode('wait-approval'));
+  await settleDialog();
+  assert.equal(boxes(), 1);
+  assert.equal(status(await post()), 403);
+  await sm.step({ session: r.session, ops: SNAP, allow: [withOp] });
+  assert.equal(boxes(), 1);
 });
 
 test('--allow precheck: nothing blocked at the address yet → the dialog comes as usual', async () => {
@@ -5579,7 +5632,7 @@ test('--allow precheck: the table is kept by raw address, so two addresses that 
   await assert.rejects(c.sm.step({ session, ops: SNAP, allow: [{ method: 'POST', url: urlB }] }), isCode('wait-approval'));   // 声明的是 B：照常弹框
   await settleDialog();
   assert.equal(dialog.requests.length, 1);
-  await assert.rejects(c.sm.step({ session, ops: SNAP, allow: [{ method: 'POST', url: urlA }] }), usageWith(new RegExp(PERSISTED_NOTE)));
+  await assert.rejects(c.sm.step({ session, ops: SNAP, allow: [{ method: 'POST', url: urlA }] }), usageWith(USELESS_RE));
   assert.equal(dialog.requests.length, 1);
   // 脱敏后的输出里没有原始地址里的 token
   const out = JSON.stringify([(await c.sm.step({ session, ops: SNAP }).catch((e: unknown) => String(e))), readResult((await c.sm.close({ session })).runDir)]);
@@ -5605,6 +5658,6 @@ test('--allow precheck: the table holds at most 200 addresses; an address that d
   const c = setupDecl(dialog);
   const { session, pageId } = await openAt(c, 'cap');
   for (let i = 0; i < 201; i++) assert.ok(isFulfill403(await dPost(c, pageId, `http://example.com/api/p${i}`, hashOnlyBody())));
-  await assert.rejects(c.sm.step({ session, ops: SNAP, allow: [{ method: 'POST', url: 'http://example.com/api/p0' }] }), usageWith(new RegExp(PERSISTED_NOTE)));
+  await assert.rejects(c.sm.step({ session, ops: SNAP, allow: [{ method: 'POST', url: 'http://example.com/api/p0' }] }), usageWith(USELESS_RE));
   await assert.rejects(c.sm.step({ session, ops: SNAP, allow: [{ method: 'POST', url: 'http://example.com/api/p200' }] }), isCode('wait-approval'));
 });
