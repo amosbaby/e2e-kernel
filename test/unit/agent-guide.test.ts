@@ -55,3 +55,28 @@ test('the agent guide mentions deny, save-case, run and mcp', () => {
   assert.match(guide, /`run`|e2k\.js run /);
   assert.match(guide, /e2k\.js mcp|MCP/);
 });
+
+// T21：复测教给 agent 的几件事要写在说明里（每一条都对应内核已有的行为，见 reference.md）。
+test('the agent guide covers what the retests taught', () => {
+  const guide = readFileSync(GUIDE, 'utf8');
+  for (const needle of [
+    '--keep-going', 'keepGoing', 'waitUntil', 'persisted-query', 'persistedQueries', 'pendingApprovals', 'writes.blockedSummary',
+    'writes.blocked[].body', '--no-snapshot', 'result <会话 id> --brief', '内核比这个 CLI 旧', '不代表通过', '`eval` 不是日常工具', '建议的 JSON 片段', 'MCP shell',
+  ]) assert.ok(guide.includes(needle), `说明里缺少：${needle}`);
+  assert.ok(Buffer.byteLength(guide, 'utf8') <= 14500, 'agent-guide.md 要留 500 字节给以后');
+  // --record 的细节在 reference.md，说明里只留一句指路。
+  assert.doesNotMatch(guide, /trace/);
+});
+
+// 文档只写代码里核得到的：这几句是评审时发现写得不准、改过的。
+test('reference.md says exactly what the code does in the spots earlier reviews corrected', () => {
+  const ref = readFileSync(new URL('../../docs/reference.md', import.meta.url), 'utf8');
+  assert.doesNotMatch(ref, /names it as `放宽`/);
+  assert.match(ref, /`~ 登录时选的<mode> <host> → <mode>（规则 <match>）`/);
+  assert.match(ref, /a video-only one included/);
+  assert.match(ref, /by the early check and the check at launch alike/);
+  assert.match(ref, /for a top-level navigation that address is the navigation's target, not the page it left/);
+  assert.doesNotMatch(ref, /operation `序号 n`/);
+  assert.match(ref, /full path in the `open` and `close` results and only the directory name in the output of `e2k result`/);
+  assert.match(ref, /the name of an unexpected key is echoed \(JSON-quoted, cut to 40 characters/);
+});
