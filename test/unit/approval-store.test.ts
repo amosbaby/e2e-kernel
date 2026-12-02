@@ -4,7 +4,8 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ApprovalStore, readApprovals } from '../../src/kernel/approval-store.ts';
+import { ApprovalStore, absentApprovalsProblem, readApprovals } from '../../src/kernel/approval-store.ts';
+import type { Home } from '../../src/shared/paths.ts';
 import type { ApprovalRecord } from '../../src/kernel/approval-store.ts';
 import { E2kError } from '../../src/shared/errors.ts';
 
@@ -206,51 +207,47 @@ test('store: a started-ok store sees the file it started with as unchanged', () 
   } finally { t.done(); }
 });
 
-// ---- R11：批准记录丢失时，login.json 里记的主机按只读兜底；写盘要 fsync ----
+// ---- R11：批准记录不存在时内核该不该启动；写盘要 fsync ----
 
-test('lostLoginMode: with no approvals file, a host a profile logged in on is read-only until the record has an entry for it; hostModeFor still says null', () => {
+function homeIn(d: string): Home {
+  const root = join(d, 'home'); mkdirSync(join(root, 'profiles'), { recursive: true });
+  return { root, profilesDir: join(root, 'profiles') } as unknown as Home;
+}
+const writeLogin = (h: Home, name: string, host: string): void => {
+  writeFileSync(join(h.profilesDir, `${name}.login.json`), JSON.stringify({ schema: 1, at: '2026-11-26T08:09:10.000Z', host }));
+};
+
+test('absentApprovalsProblem: a fresh home (nothing kept aside, nobody logged in) has no problem; a profile that never logged in is not one', () => {
   const t = dir();
   try {
-    const s = ApprovalStore.open(t.file, quiet, { lostLoginHosts: ['app.example.com', 'b.example.org'] });
-    assert.equal(s.startupStatus, 'absent');
-    assert.equal(s.lostLoginMode('app.example.com'), 'readonly');
-    assert.equal(s.hostModeFor('app.example.com'), null, 'hostModeFor only reads the record');
-    assert.equal(s.lostLoginMode('other.example.com'), null);
-    assert.deepEqual(s.lostLoginHosts(), ['app.example.com', 'b.example.org']);
-    s.update((r) => { r.hostModes['app.example.com'] = 'default'; return r; });   // 重新 login 选了模式
-    assert.equal(s.lostLoginMode('app.example.com'), null);
-    assert.equal(s.hostModeFor('app.example.com'), 'default');
-    assert.equal(s.lostLoginMode('b.example.org'), 'readonly');
-    assert.deepEqual(s.lostLoginHosts(), ['b.example.org']);
-    s.update((r) => { r.hostModes['b.example.org'] = 'deny'; return r; });
-    assert.deepEqual(s.lostLoginHosts(), []);
+    const h = homeIn(t.d);
+    assert.equal(absentApprovalsProblem(h), null);
+    mkdirSync(join(h.profilesDir, 'admin'));
+    assert.equal(absentApprovalsProblem(h), null);
+    writeFileSync(join(h.profilesDir, 'admin.login.json'), '{');   // 读不出的 login.json 不算登录过
+    assert.equal(absentApprovalsProblem(h), null);
   } finally { t.done(); }
 });
 
-test('lostLoginMode: a record that was read fine ignores the hosts it is given; so does one that is unreadable (the kernel does not start on that)', () => {
+test('absentApprovalsProblem: a readable login.json means a mode may have been lost; the message is the ruled sentence', () => {
   const t = dir();
   try {
-    writeFileSync(t.file, JSON.stringify({ schema: 1, ...EMPTY }));
-    const ok = ApprovalStore.open(t.file, quiet, { lostLoginHosts: ['app.example.com'] });
-    assert.equal(ok.startupStatus, 'ok');
-    assert.equal(ok.lostLoginMode('app.example.com'), null);
-    assert.deepEqual(ok.lostLoginHosts(), []);
-    writeFileSync(t.file, '{');
-    const bad = ApprovalStore.open(t.file, quiet, { lostLoginHosts: ['app.example.com'] });
-    assert.equal(bad.startupStatus, 'unreadable');
-    assert.equal(bad.lostLoginMode('app.example.com'), null);
-    assert.deepEqual(bad.lostLoginHosts(), []);
+    const h = homeIn(t.d);
+    writeLogin(h, 'default', 'app.example.com');
+    assert.deepEqual(absentApprovalsProblem(h), { kind: 'logged-in', message: '批准记录不存在，但有 profile 登录过：登录时选的模式（只读、不允许）已经丢失。放回能读的 approvals.json，或确认后删掉 profiles/ 下的 *.login.json 再启动，之后对要只读或不允许的主机重新 login 选模式' });
   } finally { t.done(); }
 });
 
-test('lostLoginMode: only own properties count, and no hosts given means nothing is lost', () => {
+test('absentApprovalsProblem: a kept-aside file wins over a login record and is named in the message; unsafe characters in the name are not shown', () => {
   const t = dir();
   try {
-    const s = ApprovalStore.open(t.file, quiet);
-    assert.deepEqual(s.lostLoginHosts(), []);
-    assert.equal(s.lostLoginMode('constructor'), null);
-    const x = ApprovalStore.open(t.file, quiet, { lostLoginHosts: ['constructor'] });
-    assert.equal(x.lostLoginMode('constructor'), 'readonly');
+    const h = homeIn(t.d);
+    writeLogin(h, 'default', 'app.example.com');
+    writeFileSync(join(h.root, 'approvals.json.unreadable-20261202103045'), '{');
+    assert.deepEqual(absentApprovalsProblem(h), { kind: 'kept-aside', message: '有留底的批准记录 approvals.json.unreadable-20261202103045：放回能读的版本并改名为 approvals.json，或确认后删掉它和 profiles/ 下的 *.login.json 再启动（登录时选的只读、不允许模式会丢失，之后要重新 login 选）' });
+    rmSync(join(h.root, 'approvals.json.unreadable-20261202103045'));
+    writeFileSync(join(h.root, 'approvals.json.unreadable-a b\u0007c'), '{');
+    assert.match(absentApprovalsProblem(h)?.message ?? '', /^有留底的批准记录 approvals\.json\.unreadable-a\?b\?c：/);
   } finally { t.done(); }
 });
 

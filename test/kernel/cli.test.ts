@@ -949,54 +949,51 @@ test('doctor reports the domain rules even when the kernel is not running: none,
     writeFileSync(h.home.approvalsFile, '{broken');
     const { code, checks } = await doctorChecks(h.env);
     const u = checks.find((x) => x.name === 'rules');
-    assert.equal(u?.ok, false); assert.equal(u?.detail, '批准记录读不了：现有规则全部要重新批准'); assert.match(u?.fix ?? '', /approvals\.json/); assert.equal(code, 22);
+    assert.equal(u?.ok, false); assert.equal(u?.detail, '批准记录读不了：内核不会启动，start 会把它改名留底再拒绝'); assert.match(u?.fix ?? '', /approvals\.json/); assert.equal(code, 22);
   });
 });
 
-const LOST_TEXT = '批准记录不存在，但有 profile 登录过：登录时选的模式已经丢失，登录过的主机在重新 login 之前按只读算';
+const LOGGED_IN_FIX = '批准记录不存在，但有 profile 登录过：登录时选的模式（只读、不允许）已经丢失。放回能读的 approvals.json，或确认后删掉 profiles/ 下的 *.login.json 再启动，之后对要只读或不允许的主机重新 login 选模式';
 
-test('status says the login modes are lost when the kernel reports loginModesLost, and an older kernel without the field prints nothing extra', () => {
-  const base = { version: '0.1.0', pid: 1, home: '/x', driver: { name: 'fake', capabilities: { networkInterception: true, crossProcessIframes: 'yes', nativeFormSubmit: 'yes', selectorDialect: 'playwright' } },
-    instance: 'stopped', sessions: [], profiles: [] } as unknown as StatusResult;
-  const rules = { count: 0, hash: null, error: null, pending: null, pendingHash: null, approvals: 'absent', approvalsChanged: false };
-  assert.match(formatStatus({ ...base, rules: { ...rules, loginModesLost: true } } as StatusResult), new RegExp(`^${LOST_TEXT}$`, 'm'));
-  assert.ok(!formatStatus({ ...base, rules: { ...rules, loginModesLost: false } } as StatusResult).includes('登录时选的模式'));
-  assert.ok(!formatStatus({ ...base, rules } as unknown as StatusResult).includes('登录时选的模式'), 'an older kernel has no such field');
-});
-
-test('status over a real kernel: no approvals record plus a profile that was logged in on a host prints the notice and loginModesLost true; without any login it does not', async () => {
-  await withRules(null, async (h) => {
-    recordLogin(h.home, 'default', new Date(), 'app.example.com');
-    const kk = await startKernel({ focus: noFocus, home: h.home, driver: new FakeDriver({ pages: pages() }), dialog: fakeDialog() });
-    try {
-      const t = io({ env: h.env }); assert.equal(await main(['status'], t), 0);
-      assert.match(t.outText(), new RegExp(`^${LOST_TEXT}$`, 'm'));
-      const j = io({ env: h.env }); assert.equal(await main(['status', '--json'], j), 0);
-      assert.equal((JSON.parse(j.outText()) as { rules: { loginModesLost: boolean } }).rules.loginModesLost, true);
-    } finally { await kk.stop(); }
-  });
-  await withRules(null, async (h) => {
-    const kk = await startKernel({ focus: noFocus, home: h.home, driver: new FakeDriver({ pages: pages() }), dialog: fakeDialog() });
-    try {
-      const t = io({ env: h.env }); assert.equal(await main(['status'], t), 0);
-      assert.ok(!t.outText().includes('登录时选的模式'));
-      const j = io({ env: h.env }); await main(['status', '--json'], j);
-      assert.equal((JSON.parse(j.outText()) as { rules: { loginModesLost: boolean } }).rules.loginModesLost, false);
-    } finally { await kk.stop(); }
-  });
-});
-
-test('doctor: no approvals record but a profile was logged in is an ok reminder with a fix (not a failure); with no login, or a readable record, there is no reminder', async () => {
+test('doctor: no approvals record plus a profile that was logged in, or plus a kept-aside file, fails the rules check with the start-refusal sentence as the fix; a fresh home and a readable record do not', async () => {
   await withRules(null, async (h) => {
     const none = (await doctorChecks(h.env)).checks.find((x) => x.name === 'rules');
     assert.equal(none?.ok, true); assert.equal(none?.fix, undefined); assert.match(none?.detail ?? '', /没有规则/);
     recordLogin(h.home, 'default', new Date(), 'app.example.com');
-    const lost = (await doctorChecks(h.env)).checks.find((x) => x.name === 'rules');
-    assert.equal(lost?.ok, true); assert.equal(lost?.detail, LOST_TEXT);
-    assert.equal(lost?.fix, '对这些主机重新运行 node bin/e2k.js login，选一次模式');
-    ApprovalStore.open(h.home.approvalsFile, () => {}).update((r) => { r.hostModes['app.example.com'] = 'default'; return r; });   // 重新 login 写回了
+    const { code, checks } = await doctorChecks(h.env);
+    const lost = checks.find((x) => x.name === 'rules');
+    assert.equal(lost?.ok, false); assert.equal(lost?.detail, '批准记录不存在，但有 profile 登录过：内核不会启动'); assert.equal(lost?.fix, LOGGED_IN_FIX);
+    assert.equal(code, 22);
+    writeFileSync(join(h.home.root, 'approvals.json.unreadable-20261202103045'), '{');
+    const aside = (await doctorChecks(h.env)).checks.find((x) => x.name === 'rules');
+    assert.equal(aside?.ok, false); assert.equal(aside?.detail, '批准记录不存在，但有留底的批准记录：内核不会启动');
+    assert.equal(aside?.fix, '有留底的批准记录 approvals.json.unreadable-20261202103045：放回能读的版本并改名为 approvals.json，或确认后删掉它和 profiles/ 下的 *.login.json 再启动（登录时选的只读、不允许模式会丢失，之后要重新 login 选）');
+    rmSync(join(h.home.root, 'approvals.json.unreadable-20261202103045'));
+    ApprovalStore.open(h.home.approvalsFile, () => {}).update((r) => { r.hostModes['app.example.com'] = 'default'; return r; });   // 放回了能读的记录
     const back = (await doctorChecks(h.env)).checks.find((x) => x.name === 'rules');
-    assert.equal(back?.ok, true); assert.equal(back?.fix, undefined); assert.ok(!(back?.detail ?? '').includes('登录时选的模式'));
+    assert.equal(back?.ok, true); assert.equal(back?.fix, undefined);
+  });
+  await withRules(null, async (h) => {
+    const kept = join(h.home.root, 'approvals.json.unreadable-20261202103045');
+    writeFileSync(kept, '{');
+    const only = (await doctorChecks(h.env)).checks.find((x) => x.name === 'rules');
+    assert.equal(only?.ok, false, 'a kept-aside file alone is enough');
+  });
+});
+
+test('open --record: the second of two identical requests after one click is busy, and the CLI exits 2 with the fixed message', async () => {
+  await withRules(null, async (h) => {
+    const fake = new FakeDriver({ pages: pages() });
+    const kk = await startKernel({ focus: noFocus, home: h.home, driver: fake, dialog: fakeDialog((r) => ({ kind: 'button', button: r.buttons.includes('只录视频') ? '只录视频' : '拒绝' })) });
+    try {
+      assert.equal(await main(['open', 'http://localhost:5173/', '--record'], io({ env: h.env })), 21);
+      await sleep(10);
+      const a = io({ env: h.env }); const b = io({ env: h.env });
+      const codes = await Promise.all([main(['open', 'http://localhost:5173/', '--record'], a), main(['open', 'http://localhost:5173/', '--record'], b)]);
+      assert.deepEqual([...codes].sort(), [0, 2]);
+      const loser = codes[0] === 2 ? a : b;
+      assert.match(loser.errText(), /同一个录制批准正在被另一个 open 使用/);
+    } finally { await kk.stop(); }
   });
 });
 

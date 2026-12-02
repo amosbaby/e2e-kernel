@@ -11,12 +11,11 @@ export type RuleMode = 'readonly' | 'default' | 'deny';
 // 待批文件里新增或改严（只读、不允许）的规则条目同时已按「更严合并」生效（组、白名单、登出、身份的改动要等批准），所以报告要同时记 hash（已批准的）和 pendingHash（待批的）。
 // approvals：启动时批准记录的状态（读不了 = 现有规则全部重新批准）；approvalsChanged：运行中磁盘上的批准记录被外部改过
 // （只是提示，生效的仍是内存里最后一次批准）。
-// loginModesLost：批准记录不存在、而有 profile 登录过：登录时选的模式已经丢了，登录过的主机在重新 login 之前按只读算（R11）；这些主机都重新选过就回到 false。
 export interface RulesState {
   count: number; hash: string | null; error: string | null;
   pending: { hash: string | null; tooLong: boolean } | null;
   pendingHash: string | null;   // 待批文件的短哈希（和 hash 同一写法，给报告用）；没有待批、或待批是删文件时为 null
-  approvals: ApprovalsStatus; approvalsChanged: boolean; loginModesLost: boolean;
+  approvals: ApprovalsStatus; approvalsChanged: boolean;
 }
 
 // 待批的规则改动。text 是内存里留着的原文（批准时写的就是它，不重读磁盘），hash 是它的完整 sha256（64 位十六进制，待批的身份，approvePending 比的就是它；状态和报告里只露短哈希，64 位十六进制会被脱敏）；文件被删时两者都是 null。
@@ -35,7 +34,6 @@ export interface ModeResolver {
   // 命中的规则模式（没有规则命中时，是登录时选的模式），都没有（或主机不合格）为 null。
   ruleFor(host: string): RuleMode | null;
   // 没有任何规则覆盖、只因为登录时选过才有的模式（精确主机）；给 ModeChange.reason（'host-choice'）用。没有为 null。
-  // 批准记录丢了而这个主机登录过、还没重新选模式时，兜底的只读也算在这里（R11），但它不让 isListed 变真。
   hostChoice(host: string): RuleMode | null;
   // 这个主机「列明」了吗：命中已批准的规则、在登录时选过模式的主机里、属于某个组、或在任何组（含顶层）的 loginHosts 里。
   // 待批的规则不算；出错（主机不合格）为 false：登录前会多问一句，失败关闭的方向是「多问」。
@@ -77,7 +75,7 @@ export const defaultOnlyResolver: ModeResolver = Object.freeze({
   isLoginHost: (): boolean => false,
   groupHasDeny: (): boolean => false,
   refresh: (): void => {},
-  state: (): RulesState => ({ count: 0, hash: null, error: null, pending: null, pendingHash: null, approvals: 'absent', approvalsChanged: false, loginModesLost: false }),
+  state: (): RulesState => ({ count: 0, hash: null, error: null, pending: null, pendingHash: null, approvals: 'absent', approvalsChanged: false }),
   pending: (): PendingRules | null => null,
   approvePending: (): boolean => false,
 });

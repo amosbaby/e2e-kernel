@@ -171,9 +171,6 @@ function profileLine(p: ProfileInfo): string {
   return `profile ${inline(p.name)} ${PROFILE_STATE_TEXT[p.state]}，最近一次 login ${lastLoginText(p)}`;
 }
 
-// 批准记录不存在、而有 profile 登录过（R11）：status 和 doctor 用同一句。
-export const LOGIN_MODES_LOST = '批准记录不存在，但有 profile 登录过：登录时选的模式已经丢失，登录过的主机在重新 login 之前按只读算';
-
 // 旧内核的 status 没有 rules：跳过这些行，不抛；旧内核没有批准相关的字段也不抛。
 function rulesLines(rules: StatusResult['rules'] | undefined): string[] {
   if (rules === undefined) return [];
@@ -183,7 +180,6 @@ function rulesLines(rules: StatusResult['rules'] | undefined): string[] {
     ...(rules.pending == null ? [] : ['规则文件有未批准的改动：生效的仍是已批准的那份，只有新增或改严（只读、不允许）的规则条目已先生效（rule diff 查看）']),
     ...(rules.approvals === 'unreadable' ? ['批准记录读不了：现有规则全部要重新批准'] : []),
     ...(rules.approvalsChanged === true ? ['批准记录文件被外部改过：运行中仍按内存里的批准，重启内核时以磁盘上的为准'] : []),
-    ...(rules.loginModesLost === true ? [LOGIN_MODES_LOST] : []),
   ];
 }
 

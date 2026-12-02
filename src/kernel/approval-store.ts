@@ -1,12 +1,14 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, openSync, readSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, openSync, readSync, readdirSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { E2kError } from '../shared/errors.ts';
+import type { Home } from '../shared/paths.ts';
+import { listProfiles } from './profiles.ts';
 
 // 批准记录（设计 5.4）：人批准过的东西，由内核自己存在 $E2K_HOME/approvals.json。
 // 只有内核写；启动时读一次，运行中以内存里的为准——磁盘上的文件被改了、删了、换成符号链接，都不会让内存里的批准降级，
 // 只会让 externallyChanged() 报一声（给 status 和 doctor 当提示）。读不了就当没批准过，现有规则全部重新批准（内核启动时读不了会拒绝启动，见 server.ts）。
-// 文件不在时（absent），login.json 里记过登录的主机，登录时选的模式（hostModes）已经丢了：这些主机按只读兜底，见 lostLoginMode。
+// 文件不在（absent）时内核要不要启动，见 absentApprovalsProblem：留底过、或有 profile 登录过（登录时选的模式存在这个文件里），不启动。
 
 // 规范化后的放行声明；url 是规范化字符串（不带查询串）。
 export interface Declaration { method: string; url: string; operation: string | null }
@@ -121,8 +123,8 @@ function labelOf(file: string): string {
   return parseRecord(raw.text) === null ? 'unreadable' : `ok:${digest(raw.text)}`;
 }
 
-// lostLoginHosts：规范化后的主机，是启动时 profile 的 login.json 里记着登录过的那些；fsync：落盘用（测试可换）。
-export interface StoreOptions { randomName?: () => string; fsync?: (fd: number) => void; lostLoginHosts?: readonly string[] }
+// fsync：落盘用（测试可换）。
+export interface StoreOptions { randomName?: () => string; fsync?: (fd: number) => void }
 
 export class ApprovalStore {
   readonly startupStatus: ApprovalsStatus;
@@ -132,7 +134,6 @@ export class ApprovalStore {
   private readonly log: (line: string) => void;
   private readonly randomName: () => string;
   private readonly fsync: (fd: number) => void;
-  private readonly lost: ReadonlySet<string>;   // 只在启动时文件不在（absent）时才有内容
 
   private constructor(file: string, log: (line: string) => void, o: StoreOptions) {
     this.file = file;
@@ -151,7 +152,6 @@ export class ApprovalStore {
       this.expected = raw.status === 'absent' ? 'absent' : 'unreadable';
       if (this.startupStatus === 'unreadable') log('批准记录读不了：现有规则全部要重新批准');
     }
-    this.lost = new Set(this.startupStatus === 'absent' ? o.lostLoginHosts ?? [] : []);
   }
 
   static open(file: string, log: (line: string) => void, o: StoreOptions = {}): ApprovalStore {
@@ -171,17 +171,6 @@ export class ApprovalStore {
   // 某个主机（规范化后的）在登录时选的模式；没有为 null。键不一定是自己人写的：只认自己的属性（'constructor' 之类不算）。
   hostModeFor(host: string): HostMode | null {
     return Object.hasOwn(this.record.hostModes, host) ? this.record.hostModes[host]! : null;
-  }
-
-  // 批准记录丢失时的兜底（R11）：启动时文件不在、而这个主机在 login.json 里记过登录，记录里又没有它（还没重新 login 选过模式）→ 'readonly'。
-  // 只是兜底，不是「选过」：hostModeFor 不变，isListed 也不看它，所以对它再 login 还会问模式。
-  lostLoginMode(host: string): 'readonly' | null {
-    return this.lost.has(host) && !Object.hasOwn(this.record.hostModes, host) ? 'readonly' : null;
-  }
-
-  // 还在按只读兜底的主机（给 status 和 doctor 的提示用）；重新 login 写回模式之后就不在这里了。
-  lostLoginHosts(): string[] {
-    return [...this.lost].filter((h) => !Object.hasOwn(this.record.hostModes, h)).sort();
   }
 
   // f 拿到副本，返回新记录。先落盘、成功了才换内存里的：太大、形状不对、写不出去，内存和磁盘都不变。
@@ -249,4 +238,32 @@ export class ApprovalStore {
       if (fd >= 0) closeSync(fd);
     }
   }
+}
+
+// ---- 批准记录不存在时，内核该不该启动（R11） ----
+
+export const KEPT_ASIDE_PREFIX = 'approvals.json.unreadable-';
+
+// 留底的文件名只用来显示：不是安全字符的换成 ?，限长。
+const shownName = (name: string): string => name.replace(/[^A-Za-z0-9._-]/g, '?').slice(0, 80);
+
+export type AbsentApprovalsProblem = { kind: 'kept-aside' | 'logged-in'; message: string };
+
+// 批准记录不存在时调：登录时选的只读、不允许模式只存在这个文件里，它没了而这些模式还可能存在过，内核不能当没事一样启动（会按默认放行）。
+// 先看有没有留底文件（approvals.json.unreadable-*，是上一次读不了时留下的），再看有没有 profile 登录过（<名>.login.json 读得出）。都没有（全新安装、或人已按提示清理）返回 null。
+// 只读，不改任何东西；内核启动和 doctor 共用。
+export function absentApprovalsProblem(home: Home): AbsentApprovalsProblem | null {
+  let aside: string | undefined;
+  try {
+    aside = readdirSync(home.root).filter((n) => n.startsWith(KEPT_ASIDE_PREFIX)).sort()[0];
+  } catch {
+    aside = undefined;
+  }
+  if (aside !== undefined) {
+    return { kind: 'kept-aside', message: `有留底的批准记录 ${shownName(aside)}：放回能读的版本并改名为 approvals.json，或确认后删掉它和 profiles/ 下的 *.login.json 再启动（登录时选的只读、不允许模式会丢失，之后要重新 login 选）` };
+  }
+  if (listProfiles(home).some((p) => p.lastLogin !== null)) {
+    return { kind: 'logged-in', message: '批准记录不存在，但有 profile 登录过：登录时选的模式（只读、不允许）已经丢失。放回能读的 approvals.json，或确认后删掉 profiles/ 下的 *.login.json 再启动，之后对要只读或不允许的主机重新 login 选模式' };
+  }
+  return null;
 }

@@ -17,8 +17,8 @@ import type { Dialog } from './approval.ts';
 import { macFocus } from './focus.ts';
 import type { FocusKeeper } from './focus.ts';
 import type { RulesState } from './mode.ts';
-import { ApprovalStore } from './approval-store.ts';
-import { createRulesResolver, normalizeHost } from './rules.ts';
+import { ApprovalStore, absentApprovalsProblem } from './approval-store.ts';
+import { createRulesResolver } from './rules.ts';
 import { listProfiles } from './profiles.ts';
 import type { ProfileInfo } from './profiles.ts';
 import { SessionManager } from './sessions.ts';
@@ -225,20 +225,6 @@ function trackInstances(driver: Driver, live: Set<Instance>): Driver {
 
 // ---- 批准记录（R11） ----
 
-// profile 的 login.json 里记着登录过的主机（规范化后，去重）：批准记录丢了的话，这些主机登录时选的模式就没了。
-function loggedInHosts(home: Home): string[] {
-  const hosts = new Set<string>();
-  for (const p of listProfiles(home)) {
-    if (p.lastLogin === null) continue;
-    try {
-      hosts.add(normalizeHost(p.lastLogin.host));
-    } catch {
-      // 规范化不了的主机名谈不上有模式
-    }
-  }
-  return [...hosts].sort();
-}
-
 const two = (n: number): string => String(n).padStart(2, '0');
 
 // 读不了的批准记录改名留底（approvals.json.unreadable-<yyyymmddHHMMss>，同名已有就加序号）：留给人看，也让下一次启动读到「不存在」而不是反复撞同一个坏文件。
@@ -282,13 +268,20 @@ export async function startKernel(o: KernelOptions): Promise<KernelHandle> {
       rmSync(socketPath, { force: true });   // 被强杀的内核留下的 socket 文件
     }
     // 读批准记录放在「已在运行」检查之后（另一个内核在跑时不动它的文件）、listen 之前（拒绝启动时还没有 socket）。
-    // 读不了：改名留底再拒绝（失败关闭）；不存在：照常启动，但登录过的主机在重新 login 前按只读算。
+    // 读不了：改名留底再拒绝（失败关闭）；不存在：有留底文件、或有 profile 登录过（登录时选的模式存在这个文件里，丢了），也拒绝；都没有才照常启动。
     const logLine = (line: string): void => { log?.write(line); };
-    store = ApprovalStore.open(home.approvalsFile, logLine, { lostLoginHosts: loggedInHosts(home) });
+    store = ApprovalStore.open(home.approvalsFile, logLine);
     if (store.startupStatus === 'unreadable') {
       const name = keepAside(home.approvalsFile);
       logLine(`批准记录读不了：已留底为 ${name}，内核不启动`);
       throw new E2kError('needs-human', `批准记录读不了，已留底为 ${name}；确认后删掉它或放回能读的版本再启动`);
+    }
+    if (store.startupStatus === 'absent') {
+      const problem = absentApprovalsProblem(home);
+      if (problem !== null) {
+        logLine(`批准记录不存在，内核不启动（${problem.kind === 'kept-aside' ? '有留底文件' : '有 profile 登录过'}）`);
+        throw new E2kError('needs-human', problem.message);
+      }
     }
     await listen(server, socketPath);
     try {

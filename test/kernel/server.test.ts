@@ -2,7 +2,7 @@ import { afterEach, beforeEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import type { Readable } from 'node:stream';
@@ -195,7 +195,7 @@ test('status reports the rules state, rereads the file first, and its keys are n
   const rules = async (): Promise<StatusResult['rules']> => {
     const r = await call(h, 'status', {}); assert.ok(r.ok); return (r.result as StatusResult).rules;
   };
-  assert.deepEqual(await rules(), { count: 0, hash: null, error: null, pending: null, pendingHash: null, approvals: 'absent', approvalsChanged: false, loginModesLost: false });
+  assert.deepEqual(await rules(), { count: 0, hash: null, error: null, pending: null, pendingHash: null, approvals: 'absent', approvalsChanged: false });
   writeFileSync(h.rulesFile, '{"version":1,"rules":[{"match":"*.example.com","mode":"readonly"}]}');
   const pending = await rules();   // 没有批准过：文件是待批的，生效的还是「没有规则」
   assert.equal(pending.count, 0); assert.equal(pending.hash, null); assert.equal(pending.error, null);
@@ -276,80 +276,71 @@ test('a start refused over an unreadable record does not touch the file of a ker
   assert.ok((await call(home, 'status', {})).ok);
 });
 
-test('after the unreadable file was kept aside the next start goes through, and a host that was logged in on stays read-only', async () => {
+const LOGGED_IN_MESSAGE = '批准记录不存在，但有 profile 登录过：登录时选的模式（只读、不允许）已经丢失。放回能读的 approvals.json，或确认后删掉 profiles/ 下的 *.login.json 再启动，之后对要只读或不允许的主机重新 login 选模式';
+const noKernel = async (h: Home): Promise<void> => {
+  assert.equal(existsSync(h.socket), false); assert.equal(existsSync(h.pidFile), false);
+  assert.equal(await refuses(h), true, 'nothing is listening');
+};
+
+test('no approvals record but a profile was logged in: the kernel does not start (needs-human, the ruled sentence), no socket and no pid file are left, nothing listens', async () => {
   const h = tmpHome();
   recordLogin(h, 'default', new Date(), APP_HOST);
+  await assert.rejects(started({ home: h, driver: new FakeDriver({ pages: appPages() }) }), (e: E2kError) => e.code === 'needs-human' && e.message === LOGGED_IN_MESSAGE);
+  await noKernel(h);
+  assert.equal(existsSync(h.approvalsFile), false, 'nothing was created');
+});
+
+test('an unreadable record is kept aside and refused; the next start is refused too, now by the kept-aside file, and nothing is listening either time', async () => {
+  const h = tmpHome();
   writeFileSync(h.approvalsFile, '{');
-  await assert.rejects(started({ home: h, driver: new FakeDriver({ pages: appPages() }) }), (e: E2kError) => e.code === 'needs-human');
-  const fake = new FakeDriver({ pages: appPages() });
-  await started({ home: h, driver: fake });
-  const r = await call(h, 'open', { url: APP_URL }); assert.ok(r.ok);
-  assert.equal((r.result as OpenResult).mode, 'readonly');
-  const post = await fake.emitRequest(POST(fake.openPages().at(-1)!));
-  assert.equal(post.action, 'fulfill'); assert.equal((post as { status: number }).status, 403);
+  await assert.rejects(started({ home: h, driver: new FakeDriver() }), (e: E2kError) => e.code === 'needs-human' && /^批准记录读不了，已留底为 /.test(e.message));
+  const [aside] = keptAside(h); assert.ok(aside !== undefined);
+  await noKernel(h);
+  await assert.rejects(started({ home: h, driver: new FakeDriver() }),
+    (e: E2kError) => e.code === 'needs-human' && e.message === `有留底的批准记录 ${aside}：放回能读的版本并改名为 approvals.json，或确认后删掉它和 profiles/ 下的 *.login.json 再启动（登录时选的只读、不允许模式会丢失，之后要重新 login 选）`);
+  await noKernel(h);
+  assert.deepEqual(keptAside(h), [aside], 'the kept-aside file is left where it is');
 });
 
-test('no approvals record but a profile was logged in on a host: the kernel starts, the session opens read-only (mode timeline: host-choice), a write is blocked (method), and status says the login modes are lost', async () => {
-  const h = tmpHome();
-  recordLogin(h, 'default', new Date(), APP_HOST);
+test('putting a readable record back starts the kernel; deleting the kept-aside file and the login records starts it fresh, and a write is let through as usual', async () => {
+  const back = tmpHome();
+  recordLogin(back, 'default', new Date(), APP_HOST);
+  writeFileSync(back.approvalsFile, JSON.stringify({ schema: 1, rules: null, writes: {}, hostModes: { [APP_HOST]: 'readonly' } }));
   const fake = new FakeDriver({ pages: appPages() });
-  await started({ home: h, driver: fake });
-  const st = await call(h, 'status', {}); assert.ok(st.ok);
-  const rules = (st.result as StatusResult).rules;
-  assert.deepEqual([rules.approvals, rules.loginModesLost], ['absent', true]);
-  const r = await call(h, 'open', { url: APP_URL }); assert.ok(r.ok);
-  const opened = r.result as OpenResult;
-  assert.equal(opened.mode, 'readonly');
-  const post = await fake.emitRequest(POST(fake.openPages().at(-1)!));
-  assert.equal(post.action, 'fulfill'); assert.equal((post as { status: number }).status, 403);
-  const c = await call(h, 'close', { session: opened.session }); assert.ok(c.ok);
-  const result = JSON.parse(readFileSync(join((c.result as CloseResult).runDir, 'result.json'), 'utf8')) as { modes: { mode: string; reason: string }[]; writes: { blocked: { reason: string }[] } };
-  assert.deepEqual(result.modes.map((m) => [m.mode, m.reason]), [['readonly', 'host-choice']]);
-  assert.deepEqual(result.writes.blocked.map((w) => w.reason), ['method']);
+  await started({ home: back, driver: fake });
+  const r = await call(back, 'open', { url: APP_URL }); assert.ok(r.ok);
+  assert.equal((r.result as OpenResult).mode, 'readonly', 'the mode that was put back is in force');
+  const clean = tmpHome();
+  writeFileSync(clean.approvalsFile, '{');
+  await assert.rejects(started({ home: clean, driver: new FakeDriver() }), (e: E2kError) => e.code === 'needs-human');
+  rmSync(join(clean.root, keptAside(clean)[0]!));
+  const fake2 = new FakeDriver({ pages: appPages() });
+  await started({ home: clean, driver: fake2 });
+  const o = await call(clean, 'open', { url: APP_URL }); assert.ok(o.ok);
+  assert.equal((o.result as OpenResult).mode, 'default');
+  assert.equal((await fake2.emitRequest(POST(fake2.openPages().at(-1)!))).action, 'continue');
 });
 
-test('a lost login mode is only a fallback: login on that host still asks for a mode, choosing 默认 writes it back, and the write is then let through', async () => {
-  const h = tmpHome();
-  recordLogin(h, 'default', new Date(), APP_HOST);
-  const dialog = fakeDialog(choosingModeOnly('默认'));
-  const fake = new FakeDriver({ pages: appPages() });
-  await started({ home: h, driver: fake, dialog });
-  const first = await call(h, 'login.begin', { url: APP_URL });
-  assert.ok(!first.ok && first.error.code === 'wait-approval', 'the host is not listed: the mode box comes up');
-  await sleep(5);
-  assert.equal(dialog.requests.filter((r) => r.title.startsWith('e2k：在新域名上登录')).length, 1);
-  const lb = await call(h, 'login.begin', { url: APP_URL }); assert.ok(lb.ok);
-  assert.ok((await call(h, 'login.end', { loginId: (lb.result as { loginId: string }).loginId })).ok);
-  assert.equal(JSON.parse(readFileSync(h.approvalsFile, 'utf8')).hostModes[APP_HOST], 'default');
-  const st = await call(h, 'status', {}); assert.ok(st.ok);
-  assert.equal((st.result as StatusResult).rules.loginModesLost, false);
-  const r = await call(h, 'open', { url: APP_URL }); assert.ok(r.ok);
-  assert.equal((r.result as OpenResult).mode, 'default');
-  const post = await fake.emitRequest(POST(fake.openPages().at(-1)!));
-  assert.equal(post.action, 'continue');
-});
-
-test('no approvals record and no profile ever logged in: nothing is lost, and a write is let through as usual', async () => {
+test('no approvals record, nothing kept aside and nobody logged in (a fresh install): the kernel starts as usual and rules need approving', async () => {
   const h = tmpHome();
   const fake = new FakeDriver({ pages: appPages() });
   await started({ home: h, driver: fake });
   const st = await call(h, 'status', {}); assert.ok(st.ok);
-  assert.deepEqual([(st.result as StatusResult).rules.approvals, (st.result as StatusResult).rules.loginModesLost], ['absent', false]);
+  assert.equal((st.result as StatusResult).rules.approvals, 'absent');
   const r = await call(h, 'open', { url: APP_URL }); assert.ok(r.ok);
   assert.equal((r.result as OpenResult).mode, 'default');
   assert.equal((await fake.emitRequest(POST(fake.openPages().at(-1)!))).action, 'continue');
 });
 
-test('a readable approvals record means nothing is lost, even when a profile was logged in on a host it does not mention', async () => {
+test('a login.json that cannot be read does not count as a login, and a readable approvals record is never refused for one', async () => {
   const h = tmpHome();
-  recordLogin(h, 'default', new Date(), APP_HOST);
-  writeFileSync(h.approvalsFile, JSON.stringify({ schema: 1, rules: null, writes: {}, hostModes: {} }));
-  const fake = new FakeDriver({ pages: appPages() });
-  await started({ home: h, driver: fake });
-  const st = await call(h, 'status', {}); assert.ok(st.ok);
-  assert.deepEqual([(st.result as StatusResult).rules.approvals, (st.result as StatusResult).rules.loginModesLost], ['ok', false]);
-  const r = await call(h, 'open', { url: APP_URL }); assert.ok(r.ok);
-  assert.equal((r.result as OpenResult).mode, 'default');
+  mkdirSync(h.profilesDir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(h.profilesDir, 'default.login.json'), '{');
+  await started({ home: h, driver: new FakeDriver() });
+  const ok = tmpHome();
+  recordLogin(ok, 'default', new Date(), APP_HOST);
+  writeFileSync(ok.approvalsFile, JSON.stringify({ schema: 1, rules: null, writes: {}, hostModes: {} }));
+  await started({ home: ok, driver: new FakeDriver() });
 });
 
 test('a second start on the same home is refused while the first is alive', async () => {

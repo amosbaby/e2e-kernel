@@ -672,7 +672,7 @@ export function createRulesResolver(file: string, store: ApprovalStore, io: Rule
     approvalsChanged = store.externallyChanged();
   };
 
-  // 已批准的规则命中的模式；没有就用登录时选的模式（hostModes，精确主机）当基线；批准记录丢了（R11）而这个主机登录过、还没重新选，是只读。主机不合格时抛出。
+  // 已批准的规则命中的模式；没有就用登录时选的模式（hostModes，精确主机）当基线。主机不合格时抛出。
   const approvedRule = (host: string): RuleMode | null => matchRule(snap.rules.rules, host)?.mode ?? null;
   // 待批文件里命中的只读 / 不允许（待批的 default 是放宽，不算）。
   const pendingTight = (host: string): RuleMode | null => {
@@ -683,8 +683,7 @@ export function createRulesResolver(file: string, store: ApprovalStore, io: Rule
   // 基线（已批准的规则，没有命中才轮到登录时选的模式）和待批文件里更严的那份取严：待批只能收紧，不能把基线放宽
   // （比如待批的只读规则不能把登录时选的「不允许」降成只读）；主机不合格时抛出（resolve 据此失败关闭，ruleFor 据此给 null）。
   const modeOf = (host: string): RuleMode | null => {
-    const h = normalizeHost(host);
-    const base = approvedRule(host) ?? store.hostModeFor(h) ?? store.lostLoginMode(h);
+    const base = approvedRule(host) ?? store.hostModeFor(normalizeHost(host));
     const tight = pendingTight(host);
     return tight !== null && (base === null || STRICTNESS[tight] > STRICTNESS[base]) ? tight : base;
   };
@@ -701,8 +700,7 @@ export function createRulesResolver(file: string, store: ApprovalStore, io: Rule
   const hostChoice = (host: string): RuleMode | null => {
     try {
       if (approvedRule(host) !== null) return null;
-      const h = normalizeHost(host);
-      const chosen = store.hostModeFor(h) ?? store.lostLoginMode(h);   // 丢失兜底的只读也算「登录时选的」：模式时间线记 host-choice
+      const chosen = store.hostModeFor(normalizeHost(host));
       const tight = pendingTight(host);
       return chosen === null || (tight !== null && STRICTNESS[tight] >= STRICTNESS[chosen]) ? null : chosen;
     } catch {
@@ -769,7 +767,7 @@ export function createRulesResolver(file: string, store: ApprovalStore, io: Rule
       count: snap.rules.rules.length, hash: snap.hash, error,
       pending: pending === null ? null : { hash: pending.shortHash, tooLong: summaryTooLong(pending.summary) },
       pendingHash: pending?.shortHash ?? null,   // 报告用的短哈希；删文件没有哈希，是 null
-      approvals, approvalsChanged, loginModesLost: store.lostLoginHosts().length > 0,
+      approvals, approvalsChanged,
     }),
     pending: pendingView,
     approvePending(hash): boolean {
