@@ -376,3 +376,20 @@ M2a 的实测（Playwright 1.65.1，`test/browser/playwright-driver.test.ts` 里
 ## 14. 弹窗里原生表单提交的 `initiatorUrl`（M4 任务 6，2026-12-02）
 
 内核按 `initiatorUrl` 定弹窗里顶层导航的模式（`hostOf(req.initiatorUrl ?? req.topUrl ?? req.url)`），所以要确认：从弹窗页自己提交一个原生表单，路由里这个请求的 `initiatorUrl` 就是弹窗页已提交的地址。无头 Chromium 实测（`window.open` 开出一个带 `<form method=post>` 的本机页，点提交）：`initiatorUrl` 等于弹窗页自己的地址，`pageId` 是弹窗的页，`isNavigation` 和 `topFrame` 为真。测试 `a native form POST from inside a popup carries the popup page as its initiatorUrl` 守着。
+
+## 15. 登录历史会不会留在 profile 里（M4 任务 10，2026-12-02）
+
+问题（C7）：在 profile 里登录之后，浏览历史（user data 目录下的 `History` 文件）会不会留着登录页的地址。探针 `scripts/m0/login-history-probe.ts`：本机 fixture 的 `/login.html`，用临时 user data 目录开一个持久 context，填表、提交（POST `/api/login`），干净关掉浏览器，再把目录里 `History`、`History-journal` 的原始字节当文本查子串；用完删掉目录，只打印布尔值和命中次数。
+
+实测（有头与无头各一次）：
+
+| 模式 | `History` 文件 | 含 `/login.html` | 含 `/api/login`（提交的地址） | 含没访问过的 `/never-visited.html`（对照） |
+| --- | --- | --- | --- | --- |
+| 有头 | 有 | 是（6 次） | 是（4 次） | 否 |
+| 无头 | 没有 | 否 | 否 | 否 |
+
+结论：
+- 有头浏览器（内核真实用的方式）会把登录页地址和登录表单提交的地址都记进 profile 的 `History`，主机和路径都在，没有访问过的地址不在（对照为否，所以不是子串误报）。浏览器正常退出之后，历史还在磁盘上（探针是关掉浏览器后才读的文件）。
+- 无头模式根本不建 `History` 文件，所以测试用的无头浏览器说明不了有头下的情况。
+- 命中次数只是子串在文件原始字节里出现的次数（同一个地址可能在多处出现），不是访问次数；探针只用来判断「留没留」。
+- 本任务只核实，不清除。清除（登录结束时删历史，或不让 profile 记历史）另议；在那之前 `docs/reference.md` 的 Profiles 一节写明了这一点。
