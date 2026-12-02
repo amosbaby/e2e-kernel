@@ -771,7 +771,7 @@ test('rule list when the approvals file is unreadable: every rule is unapproved 
   await withRules(GOOD_RULES, async (h) => {
     writeFileSync(h.home.approvalsFile, '{broken');
     const t = io({ env: h.env }); assert.equal(await main(['rule', 'list'], t), 0);
-    assert.match(t.outText(), /^批准记录读不了：现有规则全部要重新批准$/m); assert.match(t.outText(), /（未批准）/);
+    assert.match(t.outText(), /^批准记录读不了：内核不会启动，start 会把它改名留底再拒绝$/m); assert.match(t.outText(), /（未批准）/);
     const j = io({ env: h.env }); await main(['rule', 'list', '--json'], j);
     const r = JSON.parse(j.outText()) as { approved: boolean; approvals: string };
     assert.deepEqual([r.approved, r.approvals], [false, 'unreadable']);
@@ -782,7 +782,7 @@ test('rule list when the approvals file is unreadable: every rule is unapproved 
     const r = JSON.parse(j.outText()) as { approved: boolean; pending: boolean; approvals: string };
     assert.deepEqual([r.approved, r.pending, r.approvals], [false, false, 'unreadable']);
     const t = io({ env: h.env }); await main(['rule', 'list'], t);
-    assert.match(t.outText(), /^批准记录读不了：现有规则全部要重新批准$/m);
+    assert.match(t.outText(), /^批准记录读不了：内核不会启动，start 会把它改名留底再拒绝$/m);
   });
   await withRules(GOOD_RULES, async (h) => {
     approveRulesFile(h.home);
@@ -829,7 +829,7 @@ test('rule diff is not truncated at 12 lines; a deleted rules.json, a bad file a
     assert.match((JSON.parse(bj.outText()) as { error: string }).error, /rules must be an array/);
     writeFileSync(h.home.rulesFile, JSON.stringify(many)); writeFileSync(h.home.approvalsFile, 'garbage');
     const u = io({ env: h.env }); assert.equal(await main(['rule', 'diff'], u), 0);
-    assert.match(u.outText(), /^批准记录读不了：现有规则全部要重新批准$/m); assert.equal(u.outText().split('\n').length, 1 + 1 + 15);
+    assert.match(u.outText(), /^批准记录读不了：内核不会启动，start 会把它改名留底再拒绝$/m); assert.equal(u.outText().split('\n').length, 1 + 1 + 15);
   });
 });
 

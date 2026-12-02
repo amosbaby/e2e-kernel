@@ -385,15 +385,15 @@ test('read-only host: a strict query that answers with a redirect is refused at 
     const open = JSON.parse((await openApproved(origin + '/index.html', '--json')).out);
     try {
       assert.equal(open.mode, 'readonly');
-      const js = "fetch('/r307', { method: 'POST', body: '{\"query\":\"query{a}\"}', headers: { 'content-type': 'application/json' } }).then((r) => r.status, () => 'refused')";
+      const js = "fetch('/r307/graphql', { method: 'POST', body: '{\"query\":\"query{a}\"}', headers: { 'content-type': 'application/json' } }).then((r) => r.status, () => 'refused')";
       await stepJson(open.session, [{ op: 'eval', js }]);
       await settle();
       const mine = server.hits.slice(from);
-      assert.equal(mine.filter((h) => h.path === '/r307').length, 1, 'the first hop was sent (it is a strict query)');
+      assert.equal(mine.filter((h) => h.path === '/r307/graphql').length, 1, 'the first hop was sent (it is a strict query)');
       assert.equal(mine.filter((h) => h.path === '/api/sink').length, 0, 'the redirect target never got the write');
     } finally {
       const result = await closeResult(open.session);
-      const entry = result.writes.blocked.find((w: any) => w.url.endsWith('/r307'));
+      const entry = result.writes.blocked.find((w: any) => w.url.endsWith('/r307/graphql'));
       assert.ok(entry !== undefined, 'the refused redirect is recorded as a blocked write');
       assert.equal(entry.reason, 'redirected-write');
     }

@@ -66,7 +66,7 @@ claude mcp add e2k -- node <repo>/bin/e2k.js mcp               # 或让任何 MC
 
 ## 退出码
 
-![退出码：0 正常，10 断言不符，11 动作失败，20 登录墙，21 等人在弹框里批准，22 需要人处理，2 用法错误，1 内部错误](docs/img/zh/exit-codes.svg)
+![退出码：0 正常，10 断言不符，11 动作失败或操作没执行，20 登录墙，21 等人在弹框里批准，22 需要人处理，2 用法错误，1 内部错误](docs/img/zh/exit-codes.svg)
 
 完整表格见 [Exit codes](docs/reference.md#exit-codes)。
 

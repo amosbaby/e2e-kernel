@@ -150,7 +150,7 @@ export class ApprovalStore {
       this.startupStatus = raw.status === 'absent' ? 'absent' : 'unreadable';
       this.record = emptyRecord();
       this.expected = raw.status === 'absent' ? 'absent' : 'unreadable';
-      if (this.startupStatus === 'unreadable') log('批准记录读不了：现有规则全部要重新批准');
+      if (this.startupStatus === 'unreadable') log('批准记录读不了：内核不会启动，start 会把它改名留底再拒绝');
     }
   }
 

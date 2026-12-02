@@ -178,7 +178,7 @@ function rulesLines(rules: StatusResult['rules'] | undefined): string[] {
     rules.hash === null ? `规则 ${rules.count} 条` : `规则 ${rules.count} 条 ${inline(rules.hash)}`,
     ...(rules.error === null ? [] : [`规则文件有错，open 会被拒绝：${inline(rules.error)}`]),
     ...(rules.pending == null ? [] : ['规则文件有未批准的改动：生效的仍是已批准的那份，只有新增或改严（只读、不允许）的规则条目已先生效（rule diff 查看）']),
-    ...(rules.approvals === 'unreadable' ? ['批准记录读不了：现有规则全部要重新批准'] : []),
+    ...(rules.approvals === 'unreadable' ? ['批准记录读不了：内核不会启动，start 会把它改名留底再拒绝'] : []),
     ...(rules.approvalsChanged === true ? ['批准记录文件被外部改过：运行中仍按内存里的批准，重启内核时以磁盘上的为准'] : []),
   ];
 }
@@ -216,7 +216,7 @@ export interface RuleListResult extends Omit<RulesFile, 'groups' | 'rules'> {
 
 const APPROVED_TEXT = (ok: boolean): string => (ok ? '（已批准）' : '（未批准）');
 const PENDING_LINE = '有未批准的改动（rule diff 查看）';
-const UNREADABLE_LINE = '批准记录读不了：现有规则全部要重新批准';
+const UNREADABLE_LINE = '批准记录读不了：内核不会启动，start 会把它改名留底再拒绝';
 
 const MODE_TEXT: Record<string, string> = { readonly: '只读', default: '默认', deny: '不允许' };
 

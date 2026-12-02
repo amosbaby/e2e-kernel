@@ -115,9 +115,10 @@ export async function startFixtureServer(): Promise<FixtureServer> {
     const method = req.method ?? 'GET';
 
     // 只用来记录重定向的后续跳是否经过路由 handler：任何方法都 307 到写端点，浏览器会带着方法和请求体再来一次。
-    if (url.pathname === '/r307') {
+    // /r307/graphql 是同一个重定向，路径里带 /graphql，给「严格 query 只在 graphql 路径上放行」的用例用。
+    if (url.pathname === '/r307' || url.pathname === '/r307/graphql') {
       const body = await readBody(req);
-      hits.push({ method, path: '/r307', query: Object.fromEntries(url.searchParams), body, contentType: req.headers['content-type'] ?? null });
+      hits.push({ method, path: url.pathname, query: Object.fromEntries(url.searchParams), body, contentType: req.headers['content-type'] ?? null });
       res.writeHead(307, { location: '/api/sink', 'cache-control': 'no-store' });
       res.end();
       return;

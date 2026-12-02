@@ -66,7 +66,7 @@ Groups in `rules.json` give their hosts their own browser profile (own cookies, 
 
 ## Exit codes
 
-![Exit codes: 0 all good, 10 assertion mismatched, 11 action failed, 20 login wall, 21 waiting for a dialog, 22 needs a person, 2 usage error, 1 internal error](docs/img/en/exit-codes.svg)
+![Exit codes: 0 all good, 10 assertion mismatched, 11 action failed or an operation not run, 20 login wall, 21 waiting for a dialog, 22 needs a person, 2 usage error, 1 internal error](docs/img/en/exit-codes.svg)
 
 Full table: [Exit codes](docs/reference.md#exit-codes).
 

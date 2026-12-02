@@ -371,7 +371,7 @@ M2a 的实测（Playwright 1.65.1，`test/browser/playwright-driver.test.ts` 里
 结论：
 - 这个 Chromium 里，Blob、File 的体在路由里读得到，`body` 是原文；读不到的只有流式上传。S14 的担心（Blob 体变成 `null`）在这个版本上不成立，但不能靠它：别的版本或别的内核可能不同。
 - 请求头里**看不到 `content-length`**（`headers()` 和 `allHeaders()` 都没有，普通字符串体也没有），`content-type` 只在页面设了类型时才有，所以没法用头判断「有体但读不到」。`bodyUnreadable` 的判据因此退成「方法不是 GET/HEAD，且 `postDataBuffer()` 为 `null`」：流式上传和真没有体的写都是 true。
-- 写策略不靠这个字段拦（R24）：只读模式下，非安全方法、`body === null` 的请求，不走读型 POST，也不走不带 operation 的放行声明。测试 `a Blob body is reported as unreadable or as its bytes` 守着这些实测值。
+- 写策略不靠这个字段拦（R24）：只读模式下，非安全方法、`body === null` 的请求，不走读型 POST；不带 operation 的放行声明也不覆盖它，但只在 GraphQL 路径（路径里含 `/graphql`）上：别的路径上人已经声明了这个地址，它的无体写照样放行。测试 `a Blob body is reported as unreadable or as its bytes` 守着这些实测值。
 
 ## 14. 弹窗里原生表单提交的 `initiatorUrl`（M4 任务 6，2026-12-02）
 
