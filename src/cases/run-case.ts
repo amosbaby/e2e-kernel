@@ -30,9 +30,10 @@ export interface RunOutcome {
   tallies: Tallies | null;         // 各批 step 的合计，加上因停下而没发出去的步骤（算未执行）
   error: RunError | null;          // 中途出的错（退出码就是它的）；没出错为 null
   because: string | null;          // 写进 close 的结论理由（不是 pass 时才有）；没开成会话为 null
+  ranThrough: number | null;       // step 返回了结果的批次里最大的用例步号（含已发出的写）；一批都没执行（含回 21 的那一批：批准在执行之前）为 null
 }
 
-interface Batch { ops: Op[]; allow: AllowItem[] }
+interface Batch { ops: Op[]; allow: AllowItem[]; last: number }   // last：这一批最后一步的用例步号
 
 function usage(message: string): E2kError {
   return new E2kError('usage', message);
@@ -74,8 +75,8 @@ export function planBatches(c: CaseFile): Batch[] {
   runnable.forEach((s, i) => {
     const cur = batches.at(-1);
     const starts = attach[i]!.length > 0;
-    if (cur === undefined || starts || cur.ops.length >= BATCH_SIZE) batches.push({ ops: [s.op], allow: dedupe(attach[i]!) });
-    else cur.ops.push(s.op);
+    if (cur === undefined || starts || cur.ops.length >= BATCH_SIZE) batches.push({ ops: [s.op], allow: dedupe(attach[i]!), last: s.seq });
+    else { cur.ops.push(s.op); cur.last = s.seq; }
   });
   const last = batches.at(-1);
   if (last !== undefined && tail.length > 0) last.allow = dedupe([...last.allow, ...tail]);
@@ -156,7 +157,7 @@ export async function runCase(send: (method: Method, params: unknown) => Promise
   try {
     batches = planBatches(c);
   } catch (e) {
-    if (e instanceof E2kError) return { exit: exitCodeFor(e.code), session: null, reportPath: null, verdict: null, skipped: 0, tallies: null, error: toRunError(e), because: null };
+    if (e instanceof E2kError) return { exit: exitCodeFor(e.code), session: null, reportPath: null, verdict: null, skipped: 0, tallies: null, error: toRunError(e), because: null, ranThrough: null };
     throw e;
   }
   const skipped = c.steps.filter((s) => s.skip !== undefined).length;
@@ -172,13 +173,14 @@ export async function runCase(send: (method: Method, params: unknown) => Promise
   try {
     opened = readOpen(await sendRetrying(send, 'open', openParams, o));
   } catch (e) {
-    if (e instanceof E2kError) return { exit: exitCodeFor(e.code), session: null, reportPath: null, verdict: null, skipped, tallies: null, error: toRunError(e), because: null };
+    if (e instanceof E2kError) return { exit: exitCodeFor(e.code), session: null, reportPath: null, verdict: null, skipped, tallies: null, error: toRunError(e), because: null, ranThrough: null };
     throw e;
   }
   const session = opened.session;
 
   let tallies: Tallies = { ok: 0, match: 0, mismatch: 0, failed: 0, notRun: 0 };
   let sent = 0;
+  let ranThrough: number | null = null;
   // 身份不符先于登录墙（22 优先于 20，同 CLI open）。
   let stop: Stop = opened.identityMismatch ? { kind: 'identity' } : opened.blocked ? { kind: 'login', batch: 0 } : null;
   let thrown: unknown;
@@ -200,6 +202,7 @@ export async function runCase(send: (method: Method, params: unknown) => Promise
       }
       tallies = addTallies(tallies, r.tallies);
       sent += b.ops.length;
+      ranThrough = b.last;
       if (r.exit === 20) stop = { kind: 'login', batch: i + 1 };
       else if (r.exit === 11) break;   // 失败了：后面的批不发
     }
@@ -268,5 +271,5 @@ export async function runCase(send: (method: Method, params: unknown) => Promise
   }
   // 结论是 pass 时内核发现记录自相矛盾（不该发生）：不能当通过。
   if (exit === 0 && closed !== null && closed.exit === 10) exit = 10;
-  return { exit, session, reportPath: closed?.reportPath ?? null, verdict: closed === null ? null : verdict, skipped, tallies, error, because: because ?? null };
+  return { exit, session, reportPath: closed?.reportPath ?? null, verdict: closed === null ? null : verdict, skipped, tallies, error, because: because ?? null, ranThrough };
 }

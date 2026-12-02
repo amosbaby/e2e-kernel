@@ -293,6 +293,51 @@ describe('runCase with a scripted kernel', () => {
     assert.deepEqual([r.exit, r.verdict, r.session, r.error?.code], [21, 'undetermined', SID, 'wait-approval']);
   });
 
+  // ---- 停在 21 时说清已执行到哪一步（S20）----
+
+  const RAN_LINE = (n: number): RegExp => new RegExp(`^已执行到第 ${n} 步（含已发出的写），原样重跑会从第 1 步再发一遍$`, 'm');
+
+  test('21 on the second of three batches: ranThrough is the case step number that last returned (not a count), and formatRun says so', async () => {
+    // 第 2 步不能重放：第 1 批是步号 1、3，第 2 批 4、5，第 3 批 6。
+    const steps = [click(1), skipStep(2), click(3), click(4), click(5), click(6)];
+    const s = scripted({ step: (n, p) => { if (n >= 2) throw pending('a-777777'); return stepOk((p.ops as unknown[]).length); } });
+    const r = await runCase(s.send, caseOf({ steps, allow: [allowAt(4), allowAt(6)] }), { clock: fakeClock() });
+    assert.deepEqual(lens(s.of('step').slice(0, 1)), [2]);
+    assert.deepEqual([r.exit, r.error?.code, r.verdict], [21, 'wait-approval', 'undetermined']);
+    assert.equal(r.ranThrough, 3);
+    assert.match(formatRun(r, r.exit), RAN_LINE(3));
+  });
+
+  test('21 on the very first batch, or on open: ranThrough is null and formatRun prints no such line', async () => {
+    const first = scripted({ step: () => { throw pending('a-888888'); } });
+    const r1 = await runCase(first.send, caseOf({ steps: clicks(3), allow: [allowAt(1)] }), { clock: fakeClock() });
+    assert.deepEqual([r1.exit, r1.session], [21, SID]);
+    assert.equal(r1.ranThrough, null);
+    assert.ok(!formatRun(r1, 21).includes('已执行到第'), formatRun(r1, 21));
+    const onOpen = scripted({ open: () => { throw pending('a-999999'); } });
+    const r2 = await runCase(onOpen.send, caseOf(), { clock: fakeClock() });
+    assert.deepEqual([r2.exit, r2.session], [21, null]);
+    assert.equal(r2.ranThrough, null);
+    assert.ok(!formatRun(r2, 21).includes('已执行到第'), formatRun(r2, 21));
+  });
+
+  test('a replay that ran to the end reports its last step in ranThrough, and formatRun does not print the line outside exit 21', async () => {
+    const r = await runCase(scripted().send, caseOf({ steps: clicks(4) }), { clock: fakeClock() });
+    assert.deepEqual([r.exit, r.verdict], [0, 'pass']);
+    assert.equal(r.ranThrough, 4);
+    assert.ok(!formatRun(r, 0).includes('已执行到第'), formatRun(r, 0));
+  });
+
+  test('formatRun: the ran-through line only for exit 21 with a number; an old result without the field, null, or another exit prints nothing', () => {
+    const base = { session: SID, reportPath: '/r/report.html', verdict: 'undetermined' as const, skipped: 3, tallies: null, error: null, because: null };
+    assert.match(formatRun({ ...base, ranThrough: 12 }, 21), RAN_LINE(12));
+    assert.ok(!formatRun(base, 21).includes('已执行到第'));
+    assert.ok(!formatRun({ ...base, ranThrough: null }, 21).includes('已执行到第'));
+    assert.ok(!formatRun({ ...base, ranThrough: 12 }, 11).includes('已执行到第'));
+    // R9 的那一行照旧
+    assert.match(formatRun({ ...base, ranThrough: 12 }, 0), /退出码 0 不代表通过$/m);
+  });
+
   // ---- 登录墙、中途出错 ----
 
   test('a step that hits a login wall stops the run: undetermined because 撞到登录墙, exit 20, no more batches', async () => {
@@ -589,6 +634,14 @@ describe('e2k run', () => {
       const f = io(r.home.env, async () => r.fake);
       assert.equal(await main(['run', bad], f), 11);
       assert.match(f.outText(), /结论 fail/);
+    });
+  });
+
+  test('run --json carries ranThrough: the last step number that was executed', async () => {
+    await withRig({}, async (r) => {
+      const j = io(r.home.env, async () => r.fake);
+      assert.equal(await main(['run', put(good({ steps: [click(1), click(2)] })), '--json'], j), 0, j.errText());
+      assert.equal((JSON.parse(j.outText()) as { ranThrough: unknown }).ranThrough, 2);
     });
   });
 

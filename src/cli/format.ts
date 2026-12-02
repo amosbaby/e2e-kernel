@@ -140,15 +140,17 @@ export interface RunResult {
   session: string | null; reportPath: string | null; verdict: VerdictValue | null; skipped: number; tallies: Tallies | null;
   error: { code: string; message: string; next?: string } | null;
   because?: string | null;   // 老版本的结果没有
+  ranThrough?: number | null;   // 老版本的结果没有
 }
 
-// exit 是 run 的退出码：20（撞到登录墙）时多一行告诉人怎么办。
+// exit 是 run 的退出码：20（撞到登录墙）时多一行告诉人怎么办；21（等批准超时）且已经执行过一些步骤时，多一行说清执行到哪了。
 export function formatRun(r: RunResult, exit: number): string {
   const out = [`${r.session === null ? '重放' : `重放 ${inline(r.session)}`} ${r.error === null ? '已完成' : '中途出错，已尽力收尾'}`];
   out.push(`结论 ${r.verdict === null ? '未写入（收尾没成功）' : inline(r.verdict)}`);
   if (r.reportPath !== null) out.push(`报告 ${inline(r.reportPath)}`);
   if (r.because != null) out.push(`理由：${firstLine(r.because)}`);
   if (exit === 20) out.push('撞到登录墙：请人运行 login 后重跑');
+  if (exit === 21 && r.ranThrough != null) out.push(`已执行到第 ${r.ranThrough} 步（含已发出的写），原样重跑会从第 1 步再发一遍`);
   if (r.tallies !== null) out.push(tallyText(r.tallies));
   if (r.skipped > 0) out.push(`有 ${r.skipped} 步不能重放，已跳过，逐条见报告里的没做的事`);
   if (r.verdict === 'undetermined' && exit === 0 && r.skipped > 0) out.push(`结论是 undetermined（有 ${r.skipped} 步不能重放），退出码 0 不代表通过`);
