@@ -25,12 +25,16 @@ const SENSITIVE_PARTS = ['password', 'passwd', 'pwd', 'passphrase', 'passcode', 
 // 精确：整个键，或键按非字母数字、驼峰拆出的某一段（`otp_code`、`mfa_code`、`connect.sid`、`userPin`）。
 const SENSITIVE_EXACT = new Set(['pw', 'pass', 'otp', 'sid', 'sig', 'pin', 'mfa', 'totp']);
 const NOT_SENSITIVE = new Set(['author', 'authors']);
+// 上面两张表的预检：子串表合成一个正则；精确词的段是键里连续的字母，所以键里没有任何精确词的字母串时，拆段一定不命中。
+const SENSITIVE_PARTS_RE = new RegExp(SENSITIVE_PARTS.join('|'));
+const EXACT_WORD_HINT = new RegExp([...SENSITIVE_EXACT].join('|'));
 
 // 不收单独的 `session`：内核自己的字段就叫 session / sessions。
 export function isSensitiveKey(key: string): boolean {
   const k = key.toLowerCase();
   if (NOT_SENSITIVE.has(k)) return false;
-  if (SENSITIVE_EXACT.has(k) || SENSITIVE_PARTS.some((p) => k.includes(p))) return true;
+  if (SENSITIVE_EXACT.has(k) || SENSITIVE_PARTS_RE.test(k)) return true;
+  if (!EXACT_WORD_HINT.test(k)) return false;                                    // 键里连精确词的字母串都没有，拆段也不会命中
   if (!/[^A-Za-z0-9]|[a-z0-9][A-Z]|[A-Z][A-Z][a-z]/.test(key)) return false;   // 只有一段：上面已经判完
   // 驼峰：小写或数字接大写处切开，连续大写（缩写）后接 `大写小写` 时在缩写和下一个词之间切开（`OTPCode` 切成 `OTP`、`Code`）。
   return key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).some((seg) => SENSITIVE_EXACT.has(seg.toLowerCase()));
