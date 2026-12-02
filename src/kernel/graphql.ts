@@ -513,7 +513,7 @@ export function operationsAre(body: string | null, operation: string): boolean {
 // ---- 写记录里的 GraphQL 摘要（R19） ----
 
 // names：operationName（过 redactText）；kinds：各项的类别加上整体的 graphqlKind（去重，按出现顺序）；
-// hashes8：只带哈希的持久化查询的哈希前 8 位（小写十六进制）；varNames：variables 的键名。
+// hashes8：只带哈希的持久化查询的哈希前 8 位（小写十六进制）；varNames：variables 的键名（和 names 一样先脱敏再截断；名字不会因为像敏感词就被换掉，只有长得像 token 的才换）。
 // 只有名字、类别和 8 位哈希前缀，体里别的任何内容都不进来；值一律不看。
 export interface GqlSummary { names: string[]; kinds: GraphqlKind[]; hashes8: string[]; varNames: string[] }
 
@@ -549,7 +549,7 @@ export function gqlSummary(body: string | null, contentType: string | null, url:
       const kind = ofOperation(o, gqlPath);
       if (kind !== null) addUnique(out.kinds, kind);
       if (typeof o.operationName === 'string' && o.operationName !== '') addUnique(out.names, summaryName(o.operationName));
-      if (isRecord(o.variables)) for (const k of Object.keys(o.variables)) addUnique(out.varNames, k.slice(0, SUMMARY_MAX_TEXT));
+      if (isRecord(o.variables)) for (const k of Object.keys(o.variables)) addUnique(out.varNames, summaryName(k));
       const h = persistedOnlyHash(o);
       if (h !== null) addUnique(out.hashes8, h.slice(0, 8));
     }

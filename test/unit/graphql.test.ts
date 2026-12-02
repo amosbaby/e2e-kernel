@@ -651,6 +651,13 @@ test('gqlSummary: variable names carry names only, never values, and are kept as
   assert.ok(!JSON.stringify(s).includes(secretValue));
 });
 
+test('gqlSummary: a token-shaped variable name is redacted before the cut, ordinary names stay as written', () => {
+  const jwt = 'eyJ' + 'h'.repeat(33) + '.' + 'p'.repeat(40) + '.' + 's'.repeat(40);
+  const s = gqlSummary(j({ query: 'query Q { a }', variables: { [jwt]: 1, password: 'x', assetId: 2 } }), JSON_CT, URL_GQL)!;
+  assert.ok(!s.varNames.join('|').includes('eyJ'), s.varNames.join('|'));
+  assert.deepEqual(s.varNames, ['[REDACTED]', 'password', 'assetId']);
+});
+
 test('gqlSummary: nothing from the body beyond names, kinds, hash prefixes and variable names reaches the summary', () => {
   const marker = 'Marker' + 'Q7'.repeat(6);
   const body = j([{ operationName: 'Op', query: `query Op { f(arg: "${marker}") }`, variables: { v: marker }, extensions: { note: marker, persistedQuery: { version: 1, sha256Hash: hashA } } }, pqItem(hashB, { variables: { w: marker } })]);
